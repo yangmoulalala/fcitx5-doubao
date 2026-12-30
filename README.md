@@ -65,7 +65,7 @@
    - 确认发行版、桌面环境（Wayland/X11）与是否已安装 fcitx5 (≥5.1)、fcitx5-frontend-all、cmake、ninja-build、g++、pkg-config、libfcitx5core-dev、libfcitx5utils-dev、libfcitx5config-dev、fcitx5-modules-dev、nlohmann-json3-dev、libudev-dev、gcc-mingw-w64-x86-64、wine、xvfb、python3-gi、gir1.2-gtk-4.0、gir1.2-adw-1、gir1.2-webkit-6.0；缺失的按当前发行版包管理器自动补齐。
    - 检查当前用户是否有读取键盘 /dev/input/event* 的权限（用于全局右 Alt 语音快捷键），若不在 input 组请提示我执行 `sudo usermod -aG input $USER`（重新登录后生效）。
 2. 拉取代码：将 https://github.com/yangmoulalala/fcitx5-doubao.git 克隆到 ~/fcitx5-doubao（若已存在则 git pull 更新）。
-3. 查找官方 Windows 安装包：优先自动扫描 ~/Downloads/DoubaoIME_Installer_*.exe；如果没找到，请停下来告诉我从豆包输入法官网下载 Windows 安装包放到 ~/Downloads 目录后再继续。
+3. 查找官方 Windows 安装包：优先自动扫描 ~/Downloads/DoubaoIME_Installer_*.exe；如果没找到，请先访问官方下载页 https://shurufa.doubao.com/pc 尝试获取 Windows 安装包下载链接并下载到 ~/Downloads（若需要浏览器操作或下载受限，则打开或引导我前往 https://shurufa.doubao.com/pc 下载 Windows 安装包放到 ~/Downloads 目录后再继续）。
 4. 编译、测试并零 root 部署：
    - 在仓库根目录运行 `cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build --output-on-failure` 确保测试全部通过。
    - 运行 `./scripts/install.sh --installer <找到的安装包路径> --skip-webview2 --enable` 完成无头 Wine 环境解包、Fcitx5 插件、豆包浅/深色主题、systemd --user 服务与 Fcitx5 配置启用（保留原有输入法配置备份）。
@@ -87,7 +87,7 @@ sudo apt install -y \
   nlohmann-json3-dev libudev-dev gcc-mingw-w64-x86-64 \
   wine xvfb python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-webkit-6.0
 
-# 2. 克隆仓库并零 root 编译安装（需提前下载官方 Windows 安装包）
+# 2. 克隆仓库并零 root 编译安装（从 https://shurufa.doubao.com/pc 下载 Windows 安装包放到 ~/Downloads）
 git clone https://github.com/yangmoulalala/fcitx5-doubao.git
 cd fcitx5-doubao
 ./scripts/install.sh --installer ~/Downloads/DoubaoIME_Installer_1.2.2.15_release.exe --skip-webview2 --enable
