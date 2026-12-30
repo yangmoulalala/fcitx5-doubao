@@ -523,6 +523,7 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
         self.set_content(self.toast_overlay)
 
         self.connect("close-request", self._on_close_request)
+        self.connect("notify::is-active", self._on_window_active_changed)
 
         # Start event listener for Voice Tryout live partial/commit updates
         self._event_thread = self.backend.start_event_listener(
@@ -562,6 +563,10 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
             self._reload_shortcuts()
         elif page_id == "about":
             self._reload_update_info()
+
+    def _on_window_active_changed(self, _win: Gtk.Window, _pspec: Any) -> None:
+        if self.is_active() and self._current_page == "clipboard":
+            self._reload_clipboard()
 
     def _on_close_request(self, _win: Gtk.Window) -> bool:
         self._stop_mic_meter()

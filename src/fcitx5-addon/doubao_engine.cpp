@@ -1113,8 +1113,12 @@ void DoubaoEngine::pollFcitxClipboard() {
     if (!cbAddon) {
         return;
     }
-    auto *ic = resolveTargetInputContext();
-    std::string text = cbAddon->call<fcitx::IClipboard::clipboard>(ic);
+    std::string text = cbAddon->call<fcitx::IClipboard::clipboard>(nullptr);
+    if (text.empty()) {
+        if (auto *ic = resolveTargetInputContext()) {
+            text = cbAddon->call<fcitx::IClipboard::clipboard>(ic);
+        }
+    }
     if (text.empty() || text.size() > 32768 || text == lastClipboardText_) {
         return;
     }

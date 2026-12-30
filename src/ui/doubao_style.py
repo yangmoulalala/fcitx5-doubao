@@ -374,24 +374,14 @@ def create_logo_widget(size: int = 44, framed: bool = False) -> Gtk.Widget:
 
 
 def copy_to_clipboard(text: str, widget: Gtk.Widget | None = None) -> bool:
-    """Copy UTF-8 text to Wayland/X11 clipboard reliably."""
+    """Copy UTF-8 text to clipboard cleanly via GTK4 native clipboard or xclip/wl-copy."""
     if not text:
         return False
-    wl_copy = shutil.which("wl-copy")
-    if wl_copy:
+    if widget is not None:
         try:
-            p = subprocess.Popen(
-                [wl_copy],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            if p.stdin:
-                p.stdin.write(text.encode("utf-8"))
-                p.stdin.close()
+            widget.get_clipboard().set(text)
             return True
-        except OSError:
+        except Exception:
             pass
     xclip = shutil.which("xclip")
     if xclip:
@@ -409,11 +399,21 @@ def copy_to_clipboard(text: str, widget: Gtk.Widget | None = None) -> bool:
             return True
         except OSError:
             pass
-    if widget is not None:
+    wl_copy = shutil.which("wl-copy")
+    if wl_copy:
         try:
-            widget.get_clipboard().set(text)
+            p = subprocess.Popen(
+                [wl_copy],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            if p.stdin:
+                p.stdin.write(text.encode("utf-8"))
+                p.stdin.close()
             return True
-        except Exception:
+        except OSError:
             pass
     return False
 

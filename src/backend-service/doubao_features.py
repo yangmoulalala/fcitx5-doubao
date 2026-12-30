@@ -604,13 +604,9 @@ class ClipboardHistoryManager:
         self._save()
 
     async def start_watcher(self, desktop_env: dict[str, str]) -> None:
-        # NOTE: Never spawn `wl-paste` in a background polling loop on GNOME Wayland —
-        # Mutter lacks zwlr_data_control so wl-paste creates an ephemeral Wayland surface
-        # on every invocation, triggering meta_window_set_stack_position_no_sync and
-        # causing Dash-to-Dock to bounce continuously. Clipboard history is updated
-        # cleanly on explicit UI/copy actions without touching compositor surfaces.
-        _ = desktop_env
-        return
+        if self._watch_task is not None:
+            return
+        self._watch_task = asyncio.create_task(self._watch_loop(desktop_env))
 
     async def stop_watcher(self) -> None:
         if self._watch_task is not None:
@@ -626,6 +622,71 @@ class ClipboardHistoryManager:
             except ProcessLookupError:
                 pass
             self._watch_proc = None
+
+    async def _watch_loop(self, desktop_env: dict[str, str]) -> None:
+        """
+        Monitor system clipboard via X11/XWayland (`xclip` / `xsel`) without spawning
+        Wayland top-level surfaces (GNOME Mutter mirrors both Wayland & X11 Ctrl+C
+        into XWayland CLIPBOARD). Falls back to `wl-paste` only on non-GNOME pure
+        Wayland compositors where DISPLAY is unavailable.
+        """
+        xclip = shutil.which("xclip")
+        xsel = shutil.which("xsel")
+        wl_paste = shutil.which("wl-paste")
+        has_x11 = bool(desktop_env.get("DISPLAY"))
+        is_gnome = "gnome" in str(desktop_env.get("XDG_CURRENT_DESKTOP", "")).lower()
+
+        while True:
+            try:
+                if self.enabled:
+                    text = ""
+                    if has_x11 and xclip:
+                        for cmd in (
+                            [xclip, "-o", "-selection", "clipboard", "-t", "UTF8_STRING"],
+                            [xclip, "-o", "-selection", "clipboard"],
+                        ):
+                            proc = await asyncio.create_subprocess_exec(
+                                *cmd,
+                                env=desktop_env,
+                                stdout=asyncio.subprocess.PIPE,
+                                stderr=asyncio.subprocess.DEVNULL,
+                            )
+                            out, _ = await asyncio.wait_for(proc.communicate(), timeout=1.2)
+                            if proc.returncode == 0 and out:
+                                text = out.decode("utf-8", errors="ignore")
+                                break
+                    elif has_x11 and xsel:
+                        proc = await asyncio.create_subprocess_exec(
+                            xsel,
+                            "-ob",
+                            env=desktop_env,
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.DEVNULL,
+                        )
+                        out, _ = await asyncio.wait_for(proc.communicate(), timeout=1.2)
+                        if proc.returncode == 0 and out:
+                            text = out.decode("utf-8", errors="ignore")
+                    elif not is_gnome and wl_paste and desktop_env.get("WAYLAND_DISPLAY"):
+                        proc = await asyncio.create_subprocess_exec(
+                            wl_paste,
+                            "--no-newline",
+                            "--type",
+                            "text/plain",
+                            env=desktop_env,
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.DEVNULL,
+                        )
+                        out, _ = await asyncio.wait_for(proc.communicate(), timeout=1.2)
+                        if proc.returncode == 0 and out:
+                            text = out.decode("utf-8", errors="ignore")
+
+                    if text and text != self._last_text:
+                        self.add_text(text)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+            await asyncio.sleep(0.9)
 
 
 # ---------------------------------------------------------------------------
