@@ -91,6 +91,8 @@ def load_callfilter(explicit_path: str | None) -> Any:
             repo_root / "build" / "callfilter.so",
             repo_root / "build" / "libcallfilter.so",
             script_dir / "callfilter.so",
+            pathlib.Path.home() / ".local/share/fcitx5-doubao/bin/callfilter.so",
+            pathlib.Path("/usr/share/fcitx5-doubao/bin/callfilter.so"),
         ]
     )
 
@@ -548,7 +550,16 @@ def extract_installer(
             f"[extract] Extracted {extracted_files} files ({verified_locs} unique locations SHA-256 verified)."
         )
 
-    version_dir = detect_version_dir(dest_prefix)
+        # Determine exact version directory provided by THIS installer
+        installer_versions: set[str] = set()
+        for fe in files:
+            d = fe["dest"].replace("\\", "/")
+            if d.startswith("{app}/versions/"):
+                parts = d[len("{app}/versions/") :].split("/")
+                if parts and parts[0].startswith("v"):
+                    installer_versions.add(parts[0])
+
+    version_dir = sorted(installer_versions)[-1] if installer_versions else detect_version_dir(dest_prefix)
     configure_wine_prefix(dest_prefix, version_dir, skip_wine_init)
 
     marker = dest_prefix / ".fcitx5-doubao-installed.json"
@@ -567,6 +578,7 @@ def extract_installer(
         + "\n",
         encoding="utf-8",
     )
+    print(f"EXTRACTED_VERSION_DIR={version_dir}")
     print(f"[extract] Provisioning complete! VersionDir={version_dir}")
     return 0
 

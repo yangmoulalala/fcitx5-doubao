@@ -375,6 +375,174 @@ class ShortcutRecorderWindow(Adw.Window):
         return True
 
 
+class CoreSetupWizardWindow(Adw.Window):
+    """First-run guided deployment wizard for official Doubao Windows core."""
+
+    def __init__(
+        self,
+        parent: Gtk.Window,
+        backend: BackendClient,
+        on_completed: Callable[[], None],
+    ) -> None:
+        super().__init__(transient_for=parent, modal=True, title="部署豆包官方输入法核心")
+        self.set_default_size(560, 440)
+        self.set_resizable(False)
+        self.backend = backend
+        self._on_completed = on_completed
+        self._poll_id = 0
+        self._busy = False
+
+        tv = Adw.ToolbarView()
+        hb = Adw.HeaderBar()
+        btn_later = Gtk.Button(label="稍后配置")
+        btn_later.connect("clicked", lambda *_: self.close())
+        hb.pack_start(btn_later)
+        tv.add_top_bar(hb)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        body.set_margin_top(18)
+        body.set_margin_bottom(22)
+        body.set_margin_start(24)
+        body.set_margin_end(24)
+
+        hero = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        hero.add_css_class("doubao-hero-card")
+        hero.append(create_logo_widget(52, framed=True))
+        hcol = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        hcol.set_hexpand(True)
+        hcol.set_valign(Gtk.Align.CENTER)
+        ht = Gtk.Label(label="欢迎使用豆包输入法 Linux 版", xalign=0.0)
+        ht.add_css_class("doubao-hero-title")
+        hs = Gtk.Label(
+            label="开源适配层已就绪。为尊重版权，本安装包不包含字节跳动闭源核心；请一键从豆包官网获取官方 Windows 核心并自动完成沙盒部署。",
+            xalign=0.0,
+        )
+        hs.add_css_class("doubao-hero-sub")
+        hs.set_wrap(True)
+        hcol.append(ht)
+        hcol.append(hs)
+        hero.append(hcol)
+        body.append(hero)
+
+        self.lbl_official = Gtk.Label(label="正在从豆包官网检测最新官方 Windows 安装包...", xalign=0.0)
+        self.lbl_official.set_wrap(True)
+        self.lbl_official.add_css_class("doubao-section-hint")
+        body.append(self.lbl_official)
+
+        self.progress = Gtk.ProgressBar()
+        self.progress.set_show_text(True)
+        self.progress.set_visible(False)
+        body.append(self.progress)
+
+        self.lbl_stage = Gtk.Label(label="", xalign=0.0)
+        self.lbl_stage.add_css_class("doubao-caption")
+        self.lbl_stage.set_wrap(True)
+        body.append(self.lbl_stage)
+
+        btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        btns.set_halign(Gtk.Align.CENTER)
+        btns.set_margin_top(6)
+
+        self.btn_auto = Gtk.Button(label="从豆包官网自动下载并部署")
+        self.btn_auto.add_css_class("doubao-accent-pill")
+        self.btn_auto.connect("clicked", self._on_auto_download)
+
+        self.btn_local = Gtk.Button(label="导入本地安装包 (.exe)")
+        self.btn_local.add_css_class("pill")
+        self.btn_local.connect("clicked", self._on_pick_local)
+
+        btns.append(self.btn_auto)
+        btns.append(self.btn_local)
+        body.append(btns)
+
+        tv.set_content(body)
+        self.set_content(tv)
+        self.connect("close-request", self._on_close)
+
+        _run_bg(lambda: self.backend.core_check(), lambda res: self._on_checked(res) or False)
+
+    def _on_close(self, _w: Gtk.Window) -> bool:
+        if self._poll_id:
+            GLib.source_remove(self._poll_id)
+            self._poll_id = 0
+        return False
+
+    def _on_checked(self, res: dict[str, Any]) -> None:
+        if res.get("ok") and res.get("latest_version"):
+            v = res["latest_version"]
+            dt = res.get("release_date") or ""
+            compat = "已验证兼容" if res.get("compat_status") == "verified" else "自动接口校验"
+            self.lbl_official.set_label(
+                f"官网最新版本：豆包输入法 Windows v{v}（发布于 {dt} · {compat}）\n"
+                "下载与解包全程在本地完成，完成后立即启用打字、语音与账号登录。"
+            )
+        else:
+            self.lbl_official.set_label(
+                f"暂无法直连官网检测版本（{res.get('message', '')}），你仍可从 https://shurufa.doubao.com/pc 下载后点击右侧导入本地安装包。"
+            )
+
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self.btn_auto.set_sensitive(not busy)
+        self.btn_local.set_sensitive(not busy)
+        self.progress.set_visible(busy)
+
+    def _on_auto_download(self, _btn: Gtk.Button) -> None:
+        self._start_install("official", "")
+
+    def _on_pick_local(self, _btn: Gtk.Button) -> None:
+        dlg = Gtk.FileDialog(title="选择豆包输入法 Windows 安装包 (DoubaoIME_Installer_*.exe)")
+
+        def _done(d: Gtk.FileDialog, res: Gio.AsyncResult) -> None:
+            try:
+                gfile = d.open_finish(res)
+            except GLib.Error:
+                return
+            if gfile and gfile.get_path():
+                self._start_install("local", gfile.get_path())
+
+        dlg.open(self, None, _done)
+
+    def _start_install(self, source: str, path: str) -> None:
+        self._set_busy(True)
+        self.progress.set_fraction(0.05)
+        self.progress.set_text("5%")
+        self.lbl_stage.set_label("正在启动豆包核心部署任务...")
+
+        def _started(res: dict[str, Any]) -> bool:
+            if not res.get("ok"):
+                self._set_busy(False)
+                self.lbl_stage.set_label(f"启动失败：{res.get('message', '')}")
+                return False
+            if not self._poll_id:
+                self._poll_id = GLib.timeout_add(350, self._poll)
+            return False
+
+        _run_bg(lambda: self.backend.core_install(source=source, installer_path=path), _started)
+
+    def _poll(self) -> bool:
+        def _got(res: dict[str, Any]) -> bool:
+            job = res.get("job") if isinstance(res.get("job"), dict) else {}
+            pct = max(0, min(100, int(job.get("percent", 0) or 0)))
+            self.progress.set_fraction(pct / 100.0)
+            self.progress.set_text(f"{pct}%")
+            self.lbl_stage.set_label(str(job.get("message") or ""))
+            if not job.get("running"):
+                if self._poll_id:
+                    GLib.source_remove(self._poll_id)
+                    self._poll_id = 0
+                self._set_busy(False)
+                if job.get("phase") == "done" and job.get("ok"):
+                    self._on_completed()
+                    self.close()
+                else:
+                    self.progress.set_visible(False)
+            return False
+
+        _run_bg(lambda: self.backend.core_install_status(), _got)
+        return True
+
+
 class DoubaoSettingsWindow(Adw.ApplicationWindow):
     def __init__(
         self,
@@ -396,6 +564,8 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
         self._shortcut_labels: dict[str, Gtk.Label] = {}
         self._shortcut_bindings: dict[str, str] = {}
         self._latest_release_url = "https://github.com/yangmoulalala/fcitx5-doubao/releases"
+        self._core_poll_id = 0
+        self._setup_wizard_shown = False
 
         # Live mic meter state
         self._mic_meter_running = False
@@ -563,6 +733,7 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
             self._reload_shortcuts()
         elif page_id == "about":
             self._reload_update_info()
+            self._reload_core_info()
 
     def _on_window_active_changed(self, _win: Gtk.Window, _pspec: Any) -> None:
         if self.is_active() and self._current_page == "clipboard":
@@ -570,6 +741,9 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
 
     def _on_close_request(self, _win: Gtk.Window) -> bool:
         self._stop_mic_meter()
+        if self._core_poll_id:
+            GLib.source_remove(self._core_poll_id)
+            self._core_poll_id = 0
         if self._tryout_active:
             self._tryout_active = False
             threading.Thread(target=self.backend.voice_cancel, daemon=True).start()
@@ -1461,13 +1635,17 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
         return page
 
     # =========================================================================
-    # Page 9: About & Auto-Update (GitHub Releases + Doubao Core)
+    # Page 9: About & Dual-Track Auto-Update (Adapter Layer + Doubao Core)
     # =========================================================================
 
     def _build_about_page(self) -> Gtk.Widget:
         page = Adw.PreferencesPage()
 
-        hero_grp = Adw.PreferencesGroup()
+        # ---- Track A: Open-Source Adapter Layer ----
+        hero_grp = Adw.PreferencesGroup(
+            title="轨道一 · Linux 适配层（fcitx5-doubao）",
+            description="开源适配层更新仅升级插件、语音守护、桥接程序与原生界面，绝不触碰豆包核心、账号登录态与词库。",
+        )
         hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         hero.add_css_class("doubao-hero-card")
 
@@ -1478,7 +1656,7 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
         col.set_hexpand(True)
         col.set_valign(Gtk.Align.CENTER)
         trow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        self.lbl_upd_title = Gtk.Label(label="fcitx5-doubao v1.0.0", xalign=0.0)
+        self.lbl_upd_title = Gtk.Label(label="fcitx5-doubao v1.1.0", xalign=0.0)
         self.lbl_upd_title.add_css_class("doubao-hero-title")
         self.lbl_upd_pill = Gtk.Label(label="版本检测中")
         self.lbl_upd_pill.add_css_class("doubao-pill-ok")
@@ -1487,7 +1665,7 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
         trow.append(self.lbl_upd_pill)
 
         self.lbl_upd_sub = Gtk.Label(
-            label="豆包输入法 Linux 原生适配（Fcitx5 + Wine 11.0 无头核心 + GTK4/libadwaita）",
+            label="豆包输入法 Linux 原生适配（Fcitx5 + Wine 无头核心 + GTK4/libadwaita）",
             xalign=0.0,
         )
         self.lbl_upd_sub.add_css_class("doubao-hero-sub")
@@ -1498,7 +1676,7 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
         hero.append(top)
 
         brow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        self.btn_upd_check = Gtk.Button(label="检查更新")
+        self.btn_upd_check = Gtk.Button(label="检查适配层更新")
         self.btn_upd_check.add_css_class("doubao-hero-btn-primary")
         self.btn_upd_check.connect("clicked", self._on_check_update)
 
@@ -1507,7 +1685,7 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
         self.btn_upd_apply.set_sensitive(False)
         self.btn_upd_apply.connect("clicked", self._on_apply_update)
 
-        self.btn_upd_github = Gtk.Button(label="打开 GitHub 仓库")
+        self.btn_upd_github = Gtk.Button(label="GitHub 仓库")
         self.btn_upd_github.add_css_class("doubao-hero-btn-glass")
         self.btn_upd_github.connect("clicked", self._on_open_github)
 
@@ -1518,10 +1696,69 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
         hero_grp.add(hero)
         page.add(hero_grp)
 
+        # ---- Track B: Official Doubao Windows Core (Upgrade + ABI Pre-Check + Rollback) ----
+        core_grp = Adw.PreferencesGroup(
+            title="轨道二 · 豆包官方输入法核心（独立升级与一键回退）",
+            description="官方核心按版本隔离存放，升级前自动执行 DLL 导出接口兼容性自检，保留历史版本支持 1 秒无损回退。",
+        )
+        self.row_core_active = Adw.ActionRow(
+            title="当前运行核心：检测中...",
+            subtitle="正在读取 Wine 沙盒版本目录与接口健康状态...",
+        )
+        self.lbl_core_compat_badge = Gtk.Label(label="检测中")
+        self.lbl_core_compat_badge.add_css_class("doubao-badge-muted")
+        self.lbl_core_compat_badge.set_valign(Gtk.Align.CENTER)
+        self.lbl_core_abi_badge = Gtk.Label(label="自检中")
+        self.lbl_core_abi_badge.add_css_class("doubao-badge-muted")
+        self.lbl_core_abi_badge.set_valign(Gtk.Align.CENTER)
+        self.row_core_active.add_suffix(self.lbl_core_compat_badge)
+        self.row_core_active.add_suffix(self.lbl_core_abi_badge)
+        core_grp.add(self.row_core_active)
+
+        core_ctrl = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        core_ctrl.set_margin_top(10)
+        self.btn_core_check = Gtk.Button(label="检查官网新版")
+        self.btn_core_check.add_css_class("pill")
+        self.btn_core_check.connect("clicked", self._on_core_check)
+
+        self.btn_core_download = Gtk.Button(label="从官网下载并部署")
+        self.btn_core_download.add_css_class("suggested-action")
+        self.btn_core_download.add_css_class("pill")
+        self.btn_core_download.connect("clicked", lambda *_: self._start_core_install("official", ""))
+
+        self.btn_core_import = Gtk.Button(label="导入本地安装包 (.exe)")
+        self.btn_core_import.add_css_class("pill")
+        self.btn_core_import.connect("clicked", self._on_core_import_local)
+
+        self.core_spinner = Gtk.Spinner()
+        for w in (self.btn_core_check, self.btn_core_download, self.btn_core_import, self.core_spinner):
+            core_ctrl.append(w)
+        core_grp.add(core_ctrl)
+
+        self.core_progress = Gtk.ProgressBar()
+        self.core_progress.set_show_text(True)
+        self.core_progress.set_margin_top(8)
+        self.core_progress.set_visible(False)
+        core_grp.add(self.core_progress)
+
+        self.lbl_core_status = Gtk.Label(
+            label="点击「检查官网新版」从 shurufa.doubao.com 获取最新官方 Windows 版本与 compat.json 兼容状态。",
+            xalign=0.0,
+        )
+        self.lbl_core_status.add_css_class("doubao-caption")
+        self.lbl_core_status.set_wrap(True)
+        self.lbl_core_status.set_margin_top(6)
+        core_grp.add(self.lbl_core_status)
+
+        self.core_versions_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.core_versions_box.set_margin_top(10)
+        core_grp.add(self.core_versions_box)
+        page.add(core_grp)
+
         # Update Policy & GitHub Repo Group
         cfg_grp = Adw.PreferencesGroup(
-            title="版本检查与自动更新设置",
-            description="支持对接 GitHub Releases（自动检查新版本并一键拉取更新编译）及 Git 仓库快进更新。",
+            title="更新源与策略设置",
+            description="支持 GitHub Releases（.deb / 预编译桥接 / 源码包）及 Git 仓库快进更新。",
         )
         self.sw_auto_check_upd = Adw.SwitchRow(
             title="启动时自动检查 GitHub 新版本",
@@ -1556,11 +1793,11 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
         page.add(cfg_grp)
 
         # Release Notes / Status Detail
-        notes_grp = Adw.PreferencesGroup(title="检查结果与更新日志")
+        notes_grp = Adw.PreferencesGroup(title="适配层检查结果与更新日志")
         notes_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         notes_frame.add_css_class("doubao-editor-frame")
         self.lbl_upd_notes = Gtk.Label(
-            label="点击上方「检查更新」获取最新版本号与更新日志。",
+            label="点击上方「检查适配层更新」获取最新版本号与更新日志。",
             xalign=0.0,
         )
         self.lbl_upd_notes.set_wrap(True)
@@ -1803,9 +2040,14 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
                 upd_snap = snap.get("update") if isinstance(snap.get("update"), dict) else {}
                 self.sw_ime_auto_upd.set_active(bool(upd_snap.get("automaticUpdateEnabled", True)))
 
-                # Refresh custom global shortcuts & updater metadata
+                # Refresh custom global shortcuts & dual-track updater metadata
                 self._reload_shortcuts()
                 self._reload_update_info()
+                self._reload_core_info()
+
+                if st.get("setup_required") and not self._setup_wizard_shown:
+                    self._setup_wizard_shown = True
+                    GLib.idle_add(self.open_setup_wizard)
 
                 # Appearance
                 app_snap = snap.get("appearance") if isinstance(snap.get("appearance"), dict) else {}
@@ -2684,9 +2926,13 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
         branch = str(res.get("git_branch") or "")
         git_suffix = f" · {branch}@{commit}" if commit else ""
 
+        mode_map = {"deb": ".deb 系统包", "git": "Git 源码", "user": "用户态安装"}
+        mode_lbl = mode_map.get(str(res.get("install_mode") or "user"), "用户态安装")
+        core_display = f"v{core_ver}" if core_ver else "未部署"
+
         self.lbl_upd_title.set_label(f"fcitx5-doubao v{cur_ver}")
         self.lbl_upd_sub.set_label(
-            f"适配层版本：v{cur_ver}{git_suffix}  ·  豆包官方原生核心：v{core_ver}\n"
+            f"适配层：v{cur_ver}（{mode_lbl}{git_suffix}）  ·  豆包核心：{core_display}\n"
             f"GitHub 仓库：{repo}"
         )
         self._latest_release_url = f"https://github.com/{repo}"
@@ -2792,6 +3038,198 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
             copy_to_clipboard(self._latest_release_url, self)
             self.toast(f"已复制链接：{self._latest_release_url}")
 
+    # =========================================================================
+    # Track B: Official Doubao Core Upgrade, ABI Verify, Rollback & Setup Wizard
+    # =========================================================================
+
+    def open_setup_wizard(self) -> bool:
+        dlg = CoreSetupWizardWindow(
+            self,
+            self.backend,
+            on_completed=lambda: (self.toast("豆包官方核心部署完成，正在启动引擎"), self.refresh_all()),
+        )
+        dlg.present()
+        return False
+
+    def _reload_core_info(self) -> None:
+        _run_bg(
+            lambda: self.backend.core_info(),
+            lambda res: self._apply_core_info(res) or False,
+        )
+
+    def _apply_core_info(self, res: dict[str, Any]) -> None:
+        if not res.get("ok"):
+            return
+        installed = bool(res.get("installed"))
+        active_ver = str(res.get("active_version") or "")
+        abi = res.get("abi") if isinstance(res.get("abi"), dict) else {}
+        compat_st = str(res.get("compat_status") or "missing")
+
+        if installed:
+            self.row_core_active.set_title(f"当前运行核心：豆包 Windows v{active_ver}")
+            self.row_core_active.set_subtitle(
+                f"目录：{res.get('active_dir', '')} · 保留历史版本数：{len(res.get('versions') or [])}"
+            )
+            if compat_st == "verified":
+                self._set_badge(self.lbl_core_compat_badge, "已验证兼容", "green")
+            else:
+                self._set_badge(self.lbl_core_compat_badge, "未收录清单", "amber")
+
+            if abi.get("ok"):
+                self._set_badge(self.lbl_core_abi_badge, str(abi.get("summary") or "接口正常"), "green")
+            else:
+                self._set_badge(self.lbl_core_abi_badge, str(abi.get("summary") or "接口异常"), "red")
+        else:
+            self.row_core_active.set_title("当前运行核心：尚未部署")
+            self.row_core_active.set_subtitle("请点击「从官网下载并部署」或「导入本地安装包」完成首次初始化")
+            self._set_badge(self.lbl_core_compat_badge, "待部署", "amber")
+            self._set_badge(self.lbl_core_abi_badge, "未检测", "muted")
+
+        last_chk = res.get("last_core_check")
+        if isinstance(last_chk, dict) and last_chk.get("message"):
+            note = str(last_chk.get("compat_notes") or "")
+            txt = str(last_chk["message"]) + (f"\n兼容说明：{note}" if note else "")
+            self.lbl_core_status.set_label(txt)
+
+        # Render retained local versions list for 1-click switch / rollback
+        self._clear_box(self.core_versions_box)
+        versions = res.get("versions") if isinstance(res.get("versions"), list) else []
+        for item in versions:
+            ver = str(item.get("version") or "")
+            is_act = bool(item.get("active"))
+            card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            card.add_css_class("doubao-item-card")
+
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+            col.set_hexpand(True)
+            top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            lbl_v = Gtk.Label(label=f"豆包核心 v{ver}", xalign=0.0)
+            lbl_v.add_css_class("heading")
+            top.append(lbl_v)
+            if is_act:
+                p = Gtk.Label(label="当前使用")
+                p.add_css_class("doubao-badge-green")
+                top.append(p)
+            sz_lbl = Gtk.Label(label=f"{item.get('size_mb', 0)} MB")
+            sz_lbl.add_css_class("doubao-badge-muted")
+            top.append(sz_lbl)
+            col.append(top)
+
+            sub_lbl = Gtk.Label(label=str(item.get("abi_summary") or ""), xalign=0.0)
+            sub_lbl.add_css_class("doubao-caption")
+            col.append(sub_lbl)
+            card.append(col)
+
+            if not is_act:
+                btn_sw = Gtk.Button(label="切换 / 回退")
+                btn_sw.add_css_class("pill")
+                btn_sw.set_valign(Gtk.Align.CENTER)
+                btn_sw.connect("clicked", lambda _b, v=ver: self._on_core_switch(v))
+                card.append(btn_sw)
+            self.core_versions_box.append(card)
+
+        job = res.get("job") if isinstance(res.get("job"), dict) else {}
+        if job.get("running") and not self._core_poll_id:
+            self._set_core_busy(True)
+            self._core_poll_id = GLib.timeout_add(350, self._poll_core_job)
+
+    def _set_core_busy(self, busy: bool) -> None:
+        self.btn_core_check.set_sensitive(not busy)
+        self.btn_core_download.set_sensitive(not busy)
+        self.btn_core_import.set_sensitive(not busy)
+        self.core_progress.set_visible(busy)
+        if busy:
+            self.core_spinner.start()
+        else:
+            self.core_spinner.stop()
+
+    def _on_core_check(self, _btn: Gtk.Button) -> None:
+        self.btn_core_check.set_sensitive(False)
+        self.core_spinner.start()
+        self.lbl_core_status.set_label("正在查询豆包官网最新 Windows 版本与 compat.json 兼容清单...")
+
+        def _done(res: dict[str, Any]) -> bool:
+            self.btn_core_check.set_sensitive(True)
+            self.core_spinner.stop()
+            msg = str(res.get("message") or "")
+            note = str(res.get("compat_notes") or "")
+            self.lbl_core_status.set_label(msg + (f"\n兼容说明：{note}" if note else ""))
+            if res.get("ok"):
+                self.toast("豆包官方核心版本检查完成")
+            else:
+                self.toast("查询官网版本失败", timeout=3)
+            return False
+
+        _run_bg(lambda: self.backend.core_check(), _done)
+
+    def _on_core_import_local(self, _btn: Gtk.Button) -> None:
+        dlg = Gtk.FileDialog(title="选择豆包输入法 Windows 安装包 (DoubaoIME_Installer_*.exe)")
+
+        def _done(d: Gtk.FileDialog, res: Gio.AsyncResult) -> None:
+            try:
+                gfile = d.open_finish(res)
+            except GLib.Error:
+                return
+            if gfile and gfile.get_path():
+                self._start_core_install("local", gfile.get_path())
+
+        dlg.open(self, None, _done)
+
+    def _start_core_install(self, source: str, path: str) -> None:
+        self._set_core_busy(True)
+        self.core_progress.set_fraction(0.05)
+        self.core_progress.set_text("5%")
+        self.lbl_core_status.set_label("正在启动豆包核心部署任务...")
+
+        def _started(res: dict[str, Any]) -> bool:
+            if not res.get("ok"):
+                self._set_core_busy(False)
+                self.lbl_core_status.set_label(f"启动失败：{res.get('message', '')}")
+                self.toast("无法启动部署任务", timeout=3)
+                return False
+            if not self._core_poll_id:
+                self._core_poll_id = GLib.timeout_add(350, self._poll_core_job)
+            return False
+
+        _run_bg(lambda: self.backend.core_install(source=source, installer_path=path), _started)
+
+    def _poll_core_job(self) -> bool:
+        def _got(res: dict[str, Any]) -> bool:
+            job = res.get("job") if isinstance(res.get("job"), dict) else {}
+            pct = max(0, min(100, int(job.get("percent", 0) or 0)))
+            self.core_progress.set_fraction(pct / 100.0)
+            self.core_progress.set_text(f"{pct}%")
+            self.lbl_core_status.set_label(str(job.get("message") or ""))
+            if not job.get("running"):
+                if self._core_poll_id:
+                    GLib.source_remove(self._core_poll_id)
+                    self._core_poll_id = 0
+                self._set_core_busy(False)
+                if job.get("phase") == "done" and job.get("ok"):
+                    self.toast("豆包官方核心部署成功，引擎正在重启", timeout=3)
+                    self._reload_core_info()
+                    self._reload_update_info()
+                else:
+                    self.toast("豆包核心部署未完成", timeout=3)
+            return False
+
+        _run_bg(lambda: self.backend.core_install_status(), _got)
+        return True
+
+    def _on_core_switch(self, version: str) -> None:
+        self.toast(f"正在切换至豆包核心 v{version}...")
+
+        def _done(res: dict[str, Any]) -> bool:
+            if res.get("ok"):
+                self.toast(str(res.get("message") or f"已切换至 v{version}"), timeout=3)
+                self._reload_core_info()
+                self._reload_update_info()
+            else:
+                self.toast(f"切换失败：{res.get('message', '')}", timeout=3)
+            return False
+
+        _run_bg(lambda: self.backend.core_switch(version), _done)
+
 
 class DoubaoSettingsApp(Adw.Application):
     def __init__(
@@ -2799,6 +3237,7 @@ class DoubaoSettingsApp(Adw.Application):
         backend_sock: str | None = None,
         single_instance: bool = True,
         initial_page: str = "account",
+        open_setup: bool = False,
     ) -> None:
         use_unique = single_instance and bool(os.environ.get("DBUS_SESSION_BUS_ADDRESS"))
         flags = Gio.ApplicationFlags.FLAGS_NONE if use_unique else Gio.ApplicationFlags.NON_UNIQUE
@@ -2808,14 +3247,19 @@ class DoubaoSettingsApp(Adw.Application):
             client_name="doubao-settings",
         )
         self.initial_page = initial_page
+        self.open_setup = open_setup
         self.win: DoubaoSettingsWindow | None = None
 
     def do_activate(self) -> None:
         if self.win is None:
             self.win = DoubaoSettingsWindow(self, self.backend, initial_page=self.initial_page)
             self.win.connect("destroy", lambda *_: setattr(self, "win", None))
+            if self.open_setup:
+                GLib.idle_add(self.win.open_setup_wizard)
         else:
             self.win.select_page(self.initial_page)
+            if self.open_setup:
+                self.win.open_setup_wizard()
         self.win.present()
 
     def do_shutdown(self) -> None:
@@ -2830,12 +3274,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Modern libadwaita Settings Studio for fcitx5-doubao")
     parser.add_argument("--backend-sock", default=None, help="Path to backend.sock")
     parser.add_argument("--page", default="account", help="Initial settings page")
+    parser.add_argument("--setup", action="store_true", help="Open Doubao core setup wizard immediately")
     parser.add_argument("--no-single-instance", action="store_true", help="Disable DBus unique instance")
     args = parser.parse_args(argv)
     app = DoubaoSettingsApp(
         backend_sock=args.backend_sock,
         single_instance=not bool(args.no_single_instance),
         initial_page=args.page,
+        open_setup=bool(args.setup),
     )
     return app.run(None)
 

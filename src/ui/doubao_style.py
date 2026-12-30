@@ -347,6 +347,7 @@ def find_doubao_logo_path() -> pathlib.Path | None:
     here = pathlib.Path(__file__).resolve()
     candidates = [
         pathlib.Path.home() / ".local/share/icons/hicolor/128x128/apps/fcitx-doubao.png",
+        pathlib.Path("/usr/share/icons/hicolor/128x128/apps/fcitx-doubao.png"),
         here.parent.parent.parent / "assets/fcitx-doubao.png",
         pathlib.Path.home()
         / ".local/share/fcitx5-doubao/wineprefix/drive_c/Program Files/DoubaoIME/versions/v1.2.2.15/skin/default/light/status_wnd/logo.png",

@@ -33,8 +33,9 @@
   - 9 大功能页：账号与云同步、语音输入、键盘与打字、快捷键、常用短语、剪贴板历史、AI 文字整理、外观与状态、关于与更新。
   - 内置 **豆包浅色 / 豆包深色 / 跟随系统** Fcitx5 矢量候选框主题，支持 1–5 档字号实时热切换。
   - 原生 WebKitGTK 6.0 官方登录窗口，支持扫码与短信登录并开启跨端个人词库云同步。
-- **版本检查与一键更新 (`src/backend-service/doubao_updater.py`)**
-  - 支持对接 GitHub Releases 检查新版本与更新日志，并通过 Git 或 Release 源码包一键更新、重新编译并重启后台服务。
+- **双轨独立更新与首次引导部署 (`src/backend-service/doubao_updater.py` + `compat.json`)**
+  - **轨道一 · 适配层更新**：对接 GitHub Releases（支持 `.deb`、预编译 `doubao-wine-bridge.exe`、源码包与 Git 快进），一键更新适配层且绝不覆盖豆包核心、账号登录态与词库。
+  - **轨道二 · 豆包官方核心升级与一键回退**：直连官方下载接口检测最新 Windows 核心并结合 `compat.json` 兼容清单；支持**首次启动图形化引导一键下载部署**或导入本地 `.exe`，升级前自动执行 PE 导出接口自检，保留历史核心版本支持 1 秒无损回退。
 
 ---
 
@@ -55,47 +56,70 @@
 
 ## 依赖与一键安装
 
-### 🤖 方式一：丢给 AI 自动安装（推荐，复制即用）
+### 📦 方式一：预编译 `.deb` 安装（Ubuntu 24.04 推荐，免编译）
 
-把下面整段提示词直接复制发给你的 AI 编程助手（如 Antigravity / Claude Code / Cursor / Codex / Gemini CLI），即可全自动完成环境检测、依赖安装、编译部署、服务启动与验收：
+从 [GitHub Releases](https://github.com/yangmoulalala/fcitx5-doubao/releases/latest) 下载 `fcitx5-doubao_*_ubuntu24.04_amd64.deb`（约 1 MB，无需安装 `cmake`、`g++` 或 `mingw-w64`）：
+
+```bash
+# 1. 安装预编译 .deb 包（自动补齐运行时依赖）
+sudo apt update
+sudo apt install -y ./fcitx5-doubao_*_ubuntu24.04_amd64.deb
+
+# 2. 启用用户态后台服务
+systemctl --user daemon-reload
+systemctl --user enable --now fcitx5-doubao-backend.service fcitx5-doubao-voice.service
+
+# 3. 打开首次配置向导，一键从豆包官网下载并部署官方核心（或导入本地安装包）
+fcitx5-doubao-ui --setup
+```
+
+> **Arch Linux 用户**：可使用仓库内置的 [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) 构建安装（自动复用 Release 预编译的 `doubao-wine-bridge.exe`，无需安装 MinGW）。
+
+### 🤖 方式二：丢给 AI 自动安装（复制即用）
+
+把下面整段提示词直接复制发给你的 AI 编程助手（如 Antigravity / Claude Code / Cursor / Codex / Gemini CLI），即可全自动完成环境检测、安装部署、服务启动与验收：
 
 ```text
 请帮我在当前 Linux 电脑上完整安装并配置开源项目 https://github.com/yangmoulalala/fcitx5-doubao（豆包输入法 Linux 原生适配，Fcitx5 + Wine 无头核心 + 右 Alt 语音 + 官方登录），按以下步骤执行并逐项验证：
 
 1. 检查系统环境与必要依赖：
-   - 确认发行版、桌面环境（Wayland/X11）与是否已安装 fcitx5 (≥5.1)、fcitx5-frontend-all、cmake、ninja-build、g++、pkg-config、libfcitx5core-dev、libfcitx5utils-dev、libfcitx5config-dev、fcitx5-modules-dev、nlohmann-json3-dev、libudev-dev、gcc-mingw-w64-x86-64、wine、xvfb、xclip、python3-gi、gir1.2-gtk-4.0、gir1.2-adw-1、gir1.2-webkit-6.0；缺失的按当前发行版包管理器自动补齐。
+   - 确认发行版、桌面环境（Wayland/X11）以及本机 Fcitx5 版本。
+   - 若为标准 Ubuntu 24.04（Fcitx5 5.1.7），优先从 https://github.com/yangmoulalala/fcitx5-doubao/releases/latest 下载预编译 `.deb` 包执行 `sudo apt install -y ./fcitx5-doubao_*.deb`（免编译）；若发行版不同或本机 Fcitx5 来自 PPA/更新版本，则按当前发行版包管理器补齐编译与运行依赖（fcitx5、fcitx5-frontend-all、cmake、ninja-build、g++、pkg-config、libfcitx5core-dev、libfcitx5utils-dev、libfcitx5config-dev、fcitx5-modules-dev、nlohmann-json3-dev、libudev-dev、wine、xvfb、xclip、python3-gi、gir1.2-gtk-4.0、gir1.2-adw-1、gir1.2-webkit-6.0；`doubao-wine-bridge.exe` 可直接复用 Release 预编译产物，无需安装 mingw-w64）。
    - 检查当前用户是否有读取键盘 /dev/input/event* 的权限（用于全局右 Alt 语音快捷键），若不在 input 组请提示我执行 `sudo usermod -aG input $USER`（重新登录后生效）。
-2. 拉取代码：将 https://github.com/yangmoulalala/fcitx5-doubao.git 克隆到 ~/fcitx5-doubao（若已存在则 git pull 更新）。
-3. 查找官方 Windows 安装包：优先自动扫描 ~/Downloads/DoubaoIME_Installer_*.exe；如果没找到，请先访问官方下载页 https://shurufa.doubao.com/pc 尝试获取 Windows 安装包下载链接并下载到 ~/Downloads（若需要浏览器操作或下载受限，则打开或引导我前往 https://shurufa.doubao.com/pc 下载 Windows 安装包放到 ~/Downloads 目录后再继续）。
-4. 编译、测试并部署：
-   - 在仓库根目录运行 `cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build --output-on-failure` 确保测试全部通过。
-   - 运行 `./scripts/install.sh --installer <找到的安装包路径> --skip-webview2 --enable` 完成无头 Wine 环境解包、Fcitx5 插件、豆包浅/深色主题、systemd --user 服务与 Fcitx5 配置启用（保留原有输入法配置备份）。
-5. 端到端实测验收：
+2. 部署适配层（若未走 .deb 包）：
+   - 将 https://github.com/yangmoulalala/fcitx5-doubao.git 克隆到 ~/fcitx5-doubao（若已存在则 git pull 更新）。
+   - 运行 `cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build --output-on-failure` 确保编译与测试通过。
+   - 运行 `./scripts/install.sh --skip-webview2 --enable`（会自动优先使用 ~/Downloads/DoubaoIME_Installer_*.exe，或自动下载预编译 bridge）。
+3. 部署官方 Windows 核心（若尚未解包）：
+   - 优先扫描 ~/Downloads/DoubaoIME_Installer_*.exe；如果没找到，可通过官方下载接口 `https://shurufa.doubao.com/api/v1/app/download_url?platform=windows` 获取最新 Windows 安装包下载链接（或访问 https://shurufa.doubao.com/pc ）下载到 ~/Downloads，或直接打开 `fcitx5-doubao-ui --setup` 一键下载部署。
+4. 端到端实测验收：
    - 确认 `fcitx5-doubao-backend.service`、`fcitx5-doubao-voice.service` 均为 active (running)，`backend.sock` 与 `addon.sock` 均在线。
    - 验证拼音打字（如 nihao -> 你好）、V 模式（v12+34 -> 46）正常返回候选词；确认 GNOME 全局快捷键（Ctrl+Alt+V 剪贴板、Ctrl+Alt+P 常用短语、Ctrl+Alt+O AI 整理）已生效。
-   - 最后告诉我如何打开「豆包设置」（`~/.local/bin/fcitx5-doubao-ui --settings`）扫码登录账号以及如何使用长按/双击右 Alt 语音输入。
+   - 最后告诉我如何打开「豆包设置」（`fcitx5-doubao-ui --settings`）扫码登录账号、管理双轨更新以及使用长按/双击右 Alt 语音输入。
 ```
 
-### 🛠 方式二：手动命令行安装
+### 🛠 方式三：从源码手动构建安装
 
 ```bash
-# 1. 安装构建与运行依赖（Ubuntu 24.04）
+# 1. 安装构建与运行依赖（Ubuntu 24.04；如需自行编译 Wine 桥接可额外安装 gcc-mingw-w64-x86-64，否则自动复用 Release 预编译版）
 sudo apt update
 sudo apt install -y \
   fcitx5 fcitx5-frontend-all \
   cmake ninja-build g++ gcc pkg-config \
   libfcitx5core-dev libfcitx5utils-dev libfcitx5config-dev fcitx5-modules-dev \
-  nlohmann-json3-dev libudev-dev gcc-mingw-w64-x86-64 \
+  nlohmann-json3-dev libudev-dev \
   wine xvfb xclip python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-webkit-6.0
 
-# 2. 克隆仓库并编译安装（从 https://shurufa.doubao.com/pc 下载 Windows 安装包放到 ~/Downloads）
+# 2. 克隆仓库并编译部署（可提前从 https://shurufa.doubao.com/pc 下载安装包，或安装后在图形向导内一键下载）
 git clone https://github.com/yangmoulalala/fcitx5-doubao.git
 cd fcitx5-doubao
-./scripts/install.sh --installer ~/Downloads/DoubaoIME_Installer_*.exe --skip-webview2 --enable
+./scripts/install.sh --skip-webview2 --enable
 
 # 3. 打开豆包设置（或从应用菜单打开「豆包设置」）
 ~/.local/bin/fcitx5-doubao-ui --settings
 ```
+
+> **自行打包 `.deb`**：在仓库根目录执行 `./scripts/build_deb.sh` 即可在 `dist/` 下生成标准 `.deb` 安装包。
 
 ## 常用维护命令
 

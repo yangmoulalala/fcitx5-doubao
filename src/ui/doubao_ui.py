@@ -13,6 +13,7 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--login", action="store_true", help="Open official Doubao account login window")
     group.add_argument("--account", action="store_true", help="Open Doubao account management window")
     group.add_argument("--settings", action="store_true", help="Open Doubao libadwaita settings studio")
+    group.add_argument("--setup", action="store_true", help="Open First-Run Doubao core setup wizard")
     group.add_argument("--clipboard", action="store_true", help="Open Quick-Assist popup on Clipboard tab")
     group.add_argument("--phrases", action="store_true", help="Open Quick-Assist popup on Common Phrases tab")
     group.add_argument("--ai-organize", action="store_true", help="Open Quick-Assist popup on AI Smart Organize tab")
@@ -37,9 +38,11 @@ def main(argv: list[str] | None = None) -> int:
             import doubao_assist
         return doubao_assist.main(fwd)
 
-    if args.settings or args.page:
+    if args.settings or args.page or args.setup:
         if args.page:
             fwd.extend(["--page", args.page])
+        if args.setup:
+            fwd.append("--setup")
         try:
             from . import doubao_settings
         except ImportError:

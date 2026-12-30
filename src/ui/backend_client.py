@@ -373,6 +373,26 @@ class BackendClient:
     def update_apply(self, timeout: float = 180.0) -> dict[str, Any]:
         return self.call("update_apply", {}, timeout=timeout, retry=False)
 
+    def core_info(self, timeout: float = 4.0) -> dict[str, Any]:
+        return self.call("core_info", {}, timeout=timeout)
+
+    def core_check(self, timeout: float = 12.0) -> dict[str, Any]:
+        return self.call("core_check", {}, timeout=timeout, retry=False)
+
+    def core_install(
+        self, source: str = "official", installer_path: str = "", timeout: float = 5.0
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"source": source}
+        if installer_path:
+            body["installer_path"] = installer_path
+        return self.call("core_install", body, timeout=timeout, retry=False)
+
+    def core_install_status(self, timeout: float = 3.0) -> dict[str, Any]:
+        return self.call("core_install_status", {}, timeout=timeout)
+
+    def core_switch(self, version: str, timeout: float = 6.0) -> dict[str, Any]:
+        return self.call("core_switch", {"version": version}, timeout=timeout, retry=False)
+
     def open_login(self) -> dict[str, Any]:
         return self.call("open_login", {})
 

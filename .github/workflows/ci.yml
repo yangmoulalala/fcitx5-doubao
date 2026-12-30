@@ -21,7 +21,7 @@ jobs:
             libfcitx5core-dev libfcitx5utils-dev libfcitx5config-dev fcitx5-modules-dev \
             nlohmann-json3-dev libudev-dev \
             gcc-mingw-w64-x86-64 \
-            python3
+            python3 dpkg-dev
 
       - name: Configure & Build
         run: |
@@ -31,7 +31,14 @@ jobs:
       - name: Run CTest IPC end-to-end suite
         run: ctest --test-dir build --output-on-failure
 
-      - name: Validate Python & Shell scripts
+      - name: Build & verify Ubuntu 24.04 .deb package
         run: |
-          python3 -m py_compile src/backend-service/*.py src/ui/*.py
-          bash -n scripts/install.sh scripts/uninstall.sh
+          bash scripts/build_deb.sh --out-dir dist --distro-tag ubuntu24.04
+          dpkg-deb --info dist/*.deb
+          dpkg-deb --contents dist/*.deb
+
+      - name: Validate Python, JSON & Shell scripts
+        run: |
+          python3 -m py_compile src/backend-service/*.py src/ui/*.py scripts/extract_doubao_installer.py
+          python3 -m json.tool compat.json >/dev/null
+          bash -n scripts/install.sh scripts/uninstall.sh scripts/build_deb.sh

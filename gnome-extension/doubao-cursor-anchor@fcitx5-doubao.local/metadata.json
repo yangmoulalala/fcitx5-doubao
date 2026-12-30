@@ -1,0 +1,8 @@
+{
+  "uuid": "doubao-cursor-anchor@fcitx5-doubao.local",
+  "name": "Doubao IME Cursor Anchor",
+  "description": "Opens the fcitx5-doubao Quick-Assist (Clipboard / Phrases / AI Organize) popup right next to the live mouse cursor on GNOME Wayland and X11.",
+  "shell-version": ["45", "46", "47", "48"],
+  "version": 1,
+  "url": "https://github.com/yangmoulalala/fcitx5-doubao"
+}

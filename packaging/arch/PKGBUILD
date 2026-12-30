@@ -1,0 +1,115 @@
+# Maintainer: fcitx5-doubao contributors <https://github.com/yangmoulalala/fcitx5-doubao>
+pkgname=fcitx5-doubao
+pkgver=1.1.0
+pkgrel=1
+pkgdesc="Native Linux Fcitx5 adaptation for Doubao Input Method (typing, Right-Alt voice, official login & libadwaita UI)"
+arch=('x86_64')
+url="https://github.com/yangmoulalala/fcitx5-doubao"
+license=('MIT')
+depends=(
+  'fcitx5>=5.1.7'
+  'systemd-libs'
+  'wine'
+  'xorg-server-xvfb'
+  'xclip'
+  'python'
+  'python-gobject'
+  'gtk4'
+  'libadwaita'
+  'webkitgtk-6.0'
+)
+makedepends=(
+  'cmake'
+  'ninja'
+  'gcc'
+  'pkgconf'
+  'nlohmann-json'
+)
+optdepends=(
+  'wl-clipboard: Wayland clipboard support'
+  'noto-fonts-cjk: CJK font rendering in candidate panel'
+  'fcitx5-gtk: GTK frontend support'
+  'fcitx5-qt: Qt frontend support'
+)
+source=(
+  "${pkgname}-v${pkgver}-src.tar.gz::${url}/releases/download/v${pkgver}/${pkgname}-v${pkgver}-src.tar.gz"
+  "doubao-wine-bridge-v${pkgver}.exe::${url}/releases/download/v${pkgver}/doubao-wine-bridge.exe"
+)
+noextract=("doubao-wine-bridge-v${pkgver}.exe")
+sha256sums=('SKIP' 'SKIP')
+
+build() {
+  cd "${srcdir}/${pkgname}-v${pkgver}"
+  cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+  cmake --build build --target doubao doubao-voice-daemon callfilter
+}
+
+package() {
+  cd "${srcdir}/${pkgname}-v${pkgver}"
+
+  install -Dm755 build/src/fcitx5-addon/libdoubao.so "${pkgdir}/usr/lib/fcitx5/libdoubao.so"
+  install -Dm755 build/src/voice-daemon/doubao-voice-daemon "${pkgdir}/usr/bin/fcitx5-doubao-voice"
+  install -Dm755 build/callfilter.so "${pkgdir}/usr/share/fcitx5-doubao/bin/callfilter.so"
+  install -Dm755 "${srcdir}/doubao-wine-bridge-v${pkgver}.exe" "${pkgdir}/usr/share/fcitx5-doubao/bin/doubao-wine-bridge.exe"
+
+  install -Dm644 /dev/stdin "${pkgdir}/usr/share/fcitx5/addon/doubao.conf" < <(
+    sed "s|@PROJECT_VERSION@|${pkgver}|g; s|@DOUBAO_ADDON_LIBRARY@|libdoubao|g" src/fcitx5-addon/doubao.conf.in
+  )
+  install -Dm644 src/fcitx5-addon/doubao-im.conf "${pkgdir}/usr/share/fcitx5/inputmethod/doubao.conf"
+
+  install -dm755 "${pkgdir}/usr/share/fcitx5/themes"
+  cp -a themes/doubao-light themes/doubao-dark "${pkgdir}/usr/share/fcitx5/themes/"
+
+  install -dm755 "${pkgdir}/usr/share/fcitx5-doubao/app"
+  cp -a src/backend-service src/ui "${pkgdir}/usr/share/fcitx5-doubao/app/"
+  install -Dm755 scripts/extract_doubao_installer.py "${pkgdir}/usr/share/fcitx5-doubao/scripts/extract_doubao_installer.py"
+  install -Dm644 VERSION "${pkgdir}/usr/share/fcitx5-doubao/VERSION"
+  install -Dm644 VERSION "${pkgdir}/usr/share/fcitx5-doubao/app/backend-service/VERSION"
+  install -Dm644 compat.json "${pkgdir}/usr/share/fcitx5-doubao/compat.json"
+
+  cat > "${pkgdir}/usr/bin/fcitx5-doubao-backend" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+export FCITX5_DOUBAO_WINEPREFIX="${FCITX5_DOUBAO_WINEPREFIX:-${HOME}/.local/share/fcitx5-doubao/wineprefix}"
+export FCITX5_DOUBAO_BRIDGE_EXE="${FCITX5_DOUBAO_BRIDGE_EXE:-/usr/share/fcitx5-doubao/bin/doubao-wine-bridge.exe}"
+export FCITX5_DOUBAO_UI_BIN="${FCITX5_DOUBAO_UI_BIN:-/usr/bin/fcitx5-doubao-ui}"
+export OIME_APPLOG_ENABLE="${OIME_APPLOG_ENABLE:-1}"
+exec python3 /usr/share/fcitx5-doubao/app/backend-service/doubao_backend.py "$@"
+EOF
+  chmod 755 "${pkgdir}/usr/bin/fcitx5-doubao-backend"
+
+  cat > "${pkgdir}/usr/bin/fcitx5-doubao-ui" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+export FCITX5_DOUBAO_WINEPREFIX="${FCITX5_DOUBAO_WINEPREFIX:-${HOME}/.local/share/fcitx5-doubao/wineprefix}"
+exec python3 /usr/share/fcitx5-doubao/app/ui/doubao_ui.py "$@"
+EOF
+  chmod 755 "${pkgdir}/usr/bin/fcitx5-doubao-ui"
+
+  install -dm755 "${pkgdir}/usr/lib/systemd/user"
+  sed 's|%h/.local/bin/fcitx5-doubao-backend|/usr/bin/fcitx5-doubao-backend|g' \
+    systemd/fcitx5-doubao-backend.service > "${pkgdir}/usr/lib/systemd/user/fcitx5-doubao-backend.service"
+  sed 's|%h/.local/bin/fcitx5-doubao-voice|/usr/bin/fcitx5-doubao-voice|g' \
+    systemd/fcitx5-doubao-voice.service > "${pkgdir}/usr/lib/systemd/user/fcitx5-doubao-voice.service"
+
+  install -Dm644 assets/fcitx-doubao.png "${pkgdir}/usr/share/icons/hicolor/128x128/apps/fcitx-doubao.png"
+  install -Dm644 assets/fcitx-doubao-cn.png "${pkgdir}/usr/share/icons/hicolor/128x128/apps/fcitx-doubao-cn.png"
+  install -Dm644 assets/fcitx-doubao-en.png "${pkgdir}/usr/share/icons/hicolor/128x128/apps/fcitx-doubao-en.png"
+  install -Dm644 assets/fcitx-doubao-cn.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/fcitx-doubao-cn.svg"
+  install -Dm644 assets/fcitx-doubao-en.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/fcitx-doubao-en.svg"
+
+  cat > "${pkgdir}/usr/share/applications/fcitx5-doubao-settings.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=豆包设置
+GenericName=Doubao Input Method Settings
+Comment=豆包输入法设置中心（账号云同步、语音输入、键盘方案、常用短语、剪贴板、AI 文字整理与更新管理）
+Exec=/usr/bin/fcitx5-doubao-ui --settings
+Icon=fcitx-doubao
+Terminal=false
+Categories=Settings;Utility;
+Keywords=doubao;ime;fcitx5;voice;pinyin;
+EOF
+  chmod 644 "${pkgdir}/usr/share/applications/fcitx5-doubao-settings.desktop"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

@@ -18,15 +18,20 @@ USER_APPS_DIR="${HOME}/.local/share/applications"
 SYSTEMD_USER_DIR="${HOME}/.config/systemd/user"
 
 INSTALLER_PATH=""
+BRIDGE_EXE_OVERRIDE=""
 FORCE_EXTRACT=0
+NO_EXTRACT=0
 SKIP_WEBVIEW2=0
 DO_ENABLE=0
+GITHUB_REPO="${FCITX5_DOUBAO_GITHUB_REPO:-yangmoulalala/fcitx5-doubao}"
 
 usage() {
     cat <<EOF
 Usage: $0 [options]
   --installer <path>    Path to DoubaoIME_Installer_*.exe (auto-detected in ~/Downloads if omitted)
+  --bridge-exe <path>   Use an existing prebuilt doubao-wine-bridge.exe (no mingw-w64 required)
   --force-extract       Re-extract installer into ${WINEPREFIX_DIR} even if already deployed
+  --no-extract          Skip Wine prefix extraction (adapter-only update or first-run GUI setup)
   --skip-webview2       Skip extracting bundled WebView2Runtime (~332 MiB)
   --enable              Enable & start systemd --user services, back up & add 'doubao' to ~/.config/fcitx5/profile, and reload fcitx5
   -h, --help            Show this help
@@ -39,8 +44,16 @@ while [[ $# -gt 0 ]]; do
             INSTALLER_PATH="$2"
             shift 2
             ;;
+        --bridge-exe)
+            BRIDGE_EXE_OVERRIDE="$2"
+            shift 2
+            ;;
         --force-extract)
             FORCE_EXTRACT=1
+            shift
+            ;;
+        --no-extract)
+            NO_EXTRACT=1
             shift
             ;;
         --skip-webview2)
@@ -67,21 +80,34 @@ echo "[install] 1/5 Building native CMake targets (libdoubao.so, doubao-voice-da
 cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -G Ninja
 cmake --build "${BUILD_DIR}"
 
-# Build Windows bridge EXE if source is present and missing or newer than binary.
+# Resolve Windows bridge EXE: explicit override -> local MinGW build -> GitHub Release prebuilt download.
 BRIDGE_SRC="${ROOT_DIR}/src/wine-bridge/doubao_wine_bridge.c"
 BRIDGE_BIN="${BUILD_DIR}/doubao-wine-bridge.exe"
-if [[ -f "${BRIDGE_SRC}" && ( ! -f "${BRIDGE_BIN}" || "${BRIDGE_SRC}" -nt "${BRIDGE_BIN}" ) ]]; then
+if [[ -n "${BRIDGE_EXE_OVERRIDE}" && -f "${BRIDGE_EXE_OVERRIDE}" ]]; then
+    BRIDGE_BIN="${BRIDGE_EXE_OVERRIDE}"
+elif [[ -f "${BRIDGE_SRC}" && ( ! -f "${BRIDGE_BIN}" || "${BRIDGE_SRC}" -nt "${BRIDGE_BIN}" ) ]]; then
     if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
         echo "[install] Building doubao-wine-bridge.exe via x86_64-w64-mingw32-gcc ..."
         x86_64-w64-mingw32-gcc -O2 -Wall "${BRIDGE_SRC}" -o "${BRIDGE_BIN}" -lole32 -luuid
+    elif [[ -f "${DATA_DIR}/bin/doubao-wine-bridge.exe" ]]; then
+        echo "[install] mingw-w64 not found; reusing installed ${DATA_DIR}/bin/doubao-wine-bridge.exe"
+        BRIDGE_BIN="${DATA_DIR}/bin/doubao-wine-bridge.exe"
     else
-        echo "[install] Warning: x86_64-w64-mingw32-gcc not found; skipping doubao-wine-bridge.exe" >&2
+        PREBUILT_URL="https://github.com/${GITHUB_REPO}/releases/latest/download/doubao-wine-bridge.exe"
+        echo "[install] mingw-w64 not found; downloading prebuilt doubao-wine-bridge.exe from ${PREBUILT_URL} ..."
+        if command -v curl >/dev/null 2>&1 && curl -fsSL "${PREBUILT_URL}" -o "${BRIDGE_BIN}"; then
+            echo "[install] Downloaded prebuilt doubao-wine-bridge.exe"
+        else
+            echo "[install] Warning: could not build or download doubao-wine-bridge.exe; install gcc-mingw-w64-x86-64 or pass --bridge-exe" >&2
+        fi
     fi
 fi
 
 echo "[install] 2/5 Provisioning Doubao IME Wine prefix (${WINEPREFIX_DIR}) ..."
 MARKER_FILE="${WINEPREFIX_DIR}/.fcitx5-doubao-installed.json"
-if [[ "${FORCE_EXTRACT}" -eq 1 || ! -f "${MARKER_FILE}" ]]; then
+if [[ "${NO_EXTRACT}" -eq 1 ]]; then
+    echo "[install] Skipping Wine prefix extraction (--no-extract); existing core & account data preserved."
+elif [[ "${FORCE_EXTRACT}" -eq 1 || ! -f "${MARKER_FILE}" ]]; then
     if [[ -z "${INSTALLER_PATH}" ]]; then
         for cand in "${HOME}/Downloads"/DoubaoIME_Installer_*.exe; do
             if [[ -f "${cand}" ]]; then
@@ -91,28 +117,30 @@ if [[ "${FORCE_EXTRACT}" -eq 1 || ! -f "${MARKER_FILE}" ]]; then
         done
     fi
     if [[ -z "${INSTALLER_PATH}" || ! -f "${INSTALLER_PATH}" ]]; then
-        echo "[install] Error: Doubao installer not found. Pass --installer /path/to/DoubaoIME_Installer_*.exe" >&2
-        exit 1
+        echo "[install] Note: Doubao Windows installer not found in ~/Downloads."
+        echo "[install] Continuing adapter install — open '豆包设置' (fcitx5-doubao-ui --setup) to auto-download or import it!"
+    else
+        EXTRACT_ARGS=(
+            --installer "${INSTALLER_PATH}"
+            --dest "${WINEPREFIX_DIR}"
+            --callfilter "${BUILD_DIR}/callfilter.so"
+        )
+        if [[ "${SKIP_WEBVIEW2}" -eq 1 ]]; then
+            EXTRACT_ARGS+=(--skip-webview2)
+        fi
+        python3 "${ROOT_DIR}/scripts/extract_doubao_installer.py" "${EXTRACT_ARGS[@]}"
     fi
-    EXTRACT_ARGS=(
-        --installer "${INSTALLER_PATH}"
-        --dest "${WINEPREFIX_DIR}"
-        --callfilter "${BUILD_DIR}/callfilter.so"
-    )
-    if [[ "${SKIP_WEBVIEW2}" -eq 1 ]]; then
-        EXTRACT_ARGS+=(--skip-webview2)
-    fi
-    python3 "${ROOT_DIR}/scripts/extract_doubao_installer.py" "${EXTRACT_ARGS[@]}"
 else
     echo "[install] Already deployed (${MARKER_FILE}); skipping extraction (use --force-extract to overwrite)."
 fi
 
+PKG_VERSION="$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION" 2>/dev/null || echo '1.1.0')"
 echo "[install] 3/5 Installing Fcitx5 addon into user-space (~/.local) ..."
 mkdir -p "${USER_FCITX_LIB_DIR}" "${USER_FCITX_ADDON_DIR}" "${USER_FCITX_IM_DIR}"
 install -m 0755 "${BUILD_DIR}/src/fcitx5-addon/libdoubao.so" "${USER_FCITX_LIB_DIR}/libdoubao.so"
 
-# Verified rootless Fcitx5 5.1.25 loading: absolute Library= path (no root, no FCITX_ADDON_DIRS needed).
-sed "s|@PROJECT_VERSION@|0.1.0|g; s|@DOUBAO_ADDON_LIBRARY@|${USER_FCITX_LIB_DIR}/libdoubao|g" \
+# Verified rootless Fcitx5 5.1+ loading: absolute Library= path (no root, no FCITX_ADDON_DIRS needed).
+sed "s|@PROJECT_VERSION@|${PKG_VERSION}|g; s|@DOUBAO_ADDON_LIBRARY@|${USER_FCITX_LIB_DIR}/libdoubao|g" \
     "${ROOT_DIR}/src/fcitx5-addon/doubao.conf.in" \
     > "${USER_FCITX_ADDON_DIR}/doubao.conf"
 install -m 0644 "${ROOT_DIR}/src/fcitx5-addon/doubao-im.conf" "${USER_FCITX_IM_DIR}/doubao.conf"
@@ -143,6 +171,30 @@ done
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "${HOME}/.local/share/icons/hicolor" 2>/dev/null || true
 fi
+
+# Install optional GNOME Shell cursor-anchor extension so the clipboard popup opens
+# right next to the live mouse cursor on every Wayland & XWayland window.
+GNOME_EXT_UUID="doubao-cursor-anchor@fcitx5-doubao.local"
+GNOME_EXT_SRC="${ROOT_DIR}/gnome-extension/${GNOME_EXT_UUID}"
+GNOME_EXT_DST="${HOME}/.local/share/gnome-shell/extensions/${GNOME_EXT_UUID}"
+if [[ -d "${GNOME_EXT_SRC}" ]] && command -v gnome-shell >/dev/null 2>&1; then
+    mkdir -p "${GNOME_EXT_DST}"
+    cp -a "${GNOME_EXT_SRC}/." "${GNOME_EXT_DST}/"
+    if command -v gsettings >/dev/null 2>&1; then
+        python3 - "${GNOME_EXT_UUID}" <<'PYEOF'
+import re, subprocess, sys
+uuid = sys.argv[1]
+r = subprocess.run(["gsettings", "get", "org.gnome.shell", "enabled-extensions"], capture_output=True, text=True)
+if r.returncode != 0:
+    sys.exit(0)
+cur = re.findall(r"'([^']+)'", r.stdout)
+if uuid not in cur:
+    cur.append(uuid)
+    arr = "[" + ", ".join(f"'{x}'" for x in cur) + "]"
+    subprocess.run(["gsettings", "set", "org.gnome.shell", "enabled-extensions", arr], check=False)
+PYEOF
+    fi
+fi
 # Install ONLY a single clean "豆包设置" desktop entry (remove any legacy extra launchers)
 rm -f \
     "${USER_APPS_DIR}/fcitx5-doubao-login.desktop" \
@@ -162,10 +214,17 @@ Keywords=doubao;ime;fcitx5;voice;pinyin;
 EOF
 
 echo "[install] 4/5 Installing binaries, runtime payload, and launchers (~/.local/bin) ..."
-mkdir -p "${USER_BIN_DIR}" "${DATA_DIR}/bin" "${APP_SRC_DIR}"
+mkdir -p "${USER_BIN_DIR}" "${DATA_DIR}/bin" "${DATA_DIR}/scripts" "${APP_SRC_DIR}"
 install -m 0755 "${BUILD_DIR}/src/voice-daemon/doubao-voice-daemon" "${USER_BIN_DIR}/fcitx5-doubao-voice"
-if [[ -f "${BRIDGE_BIN}" ]]; then
+if [[ -f "${BUILD_DIR}/callfilter.so" ]]; then
+    install -m 0755 "${BUILD_DIR}/callfilter.so" "${DATA_DIR}/bin/callfilter.so"
+fi
+if [[ -f "${BRIDGE_BIN}" && "${BRIDGE_BIN}" != "${DATA_DIR}/bin/doubao-wine-bridge.exe" ]]; then
     install -m 0755 "${BRIDGE_BIN}" "${DATA_DIR}/bin/doubao-wine-bridge.exe"
+fi
+install -m 0755 "${ROOT_DIR}/scripts/extract_doubao_installer.py" "${DATA_DIR}/scripts/extract_doubao_installer.py"
+if [[ -f "${ROOT_DIR}/compat.json" ]]; then
+    install -m 0644 "${ROOT_DIR}/compat.json" "${APP_SRC_DIR}/compat.json"
 fi
 
 if [[ -d "${ROOT_DIR}/src/backend-service" ]]; then

@@ -17,15 +17,52 @@ import datetime
 import logging
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import threading
 import time
 from typing import Any, Callable
 
-# Use X11/XWayland backend when DISPLAY is available so the compact quick-assist
-# popup can open right next to the live mouse cursor even under GNOME Wayland.
-if os.environ.get("DISPLAY") and not os.environ.get("FCITX5_DOUBAO_KEEP_GDK_BACKEND"):
+
+def _gnome_cursor_dbus_available() -> bool:
+    """Check if our GNOME Shell cursor-anchor extension DBus service is active."""
+    gdbus = shutil.which("gdbus")
+    if not gdbus:
+        return False
+    try:
+        r = subprocess.run(
+            [
+                gdbus,
+                "call",
+                "--session",
+                "--dest",
+                "org.fcitx.DoubaoCursor",
+                "--object-path",
+                "/org/fcitx/DoubaoCursor",
+                "--method",
+                "org.fcitx.DoubaoCursor.GetPointer",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=0.35,
+            check=False,
+        )
+        return r.returncode == 0
+    except OSError:
+        return False
+
+
+_HAS_GNOME_CURSOR_EXT = _gnome_cursor_dbus_available()
+
+# If the GNOME Shell cursor extension is active, stay on crisp native Wayland
+# (Mutter itself anchors the window to global.get_pointer() on every window).
+# Otherwise, on X11/XWayland desktops with DISPLAY, use X11 positioning fallback.
+if (
+    not _HAS_GNOME_CURSOR_EXT
+    and os.environ.get("DISPLAY")
+    and not os.environ.get("FCITX5_DOUBAO_KEEP_GDK_BACKEND")
+):
     os.environ["GDK_BACKEND"] = "x11"
 
 import gi
@@ -109,9 +146,25 @@ class _X11Positioner:
                 lib.XMoveWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int]
                 lib.XFlush.argtypes = [ctypes.c_void_p]
                 lib.XSetWMNormalHints.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(self._XSizeHints)]
+                lib.XFetchName.restype = ctypes.c_int
+                lib.XFetchName.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_char_p)]
+                lib.XFree.argtypes = [ctypes.c_void_p]
                 self._lib = lib
             except OSError:
                 self._lib = None
+
+    def _is_mutter_guard(self, dpy: int, wid: int) -> bool:
+        if not wid or self._lib is None:
+            return False
+        name_ptr = ctypes.c_char_p()
+        try:
+            if self._lib.XFetchName(dpy, wid, ctypes.byref(name_ptr)) and name_ptr.value:
+                name = name_ptr.value.decode("utf-8", errors="ignore").lower()
+                return "mutter guard" in name
+        finally:
+            if name_ptr:
+                self._lib.XFree(name_ptr)
+        return False
 
     def compute_target_near_pointer(self, win_w: int, win_h: int) -> tuple[int, int] | None:
         if self._lib is None:
@@ -143,9 +196,18 @@ class _X11Positioner:
             if not ok:
                 return None
 
-            px, py = rx.value, ry.value
-            # Account for GTK4/libadwaita X11 CSD invisible drop-shadow margin (~50px)
             csd_pad = 48
+            # Under GNOME Wayland without the Shell cursor extension, XWayland's
+            # XQueryPointer freezes when the cursor is over a native Wayland window
+            # (child window is "mutter guard window"). Center cleanly instead of
+            # jumping to stale coordinates from an unrelated X11 app.
+            is_wayland = os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
+            if is_wayland and self._is_mutter_guard(dpy, int(wc.value)):
+                vis_x = max(72, (sw - win_w) // 2)
+                vis_y = max(60, (sh - win_h) // 2)
+                return int(vis_x - csd_pad), int(vis_y - csd_pad)
+
+            px, py = rx.value, ry.value
             margin_left = 72  # Keep clear of left Dock if present
             margin_right = 16
             margin_top = 42   # Keep clear of GNOME top bar
@@ -278,6 +340,24 @@ class DoubaoAssistWindow(Adw.ApplicationWindow):
         return w * scale, h * scale
 
     def position_near_cursor(self) -> None:
+        if _HAS_GNOME_CURSOR_EXT:
+            try:
+                bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+                bus.call(
+                    "org.fcitx.DoubaoCursor",
+                    "/org/fcitx/DoubaoCursor",
+                    "org.fcitx.DoubaoCursor",
+                    "PositionAssistWindow",
+                    None,
+                    None,
+                    Gio.DBusCallFlags.NONE,
+                    500,
+                    None,
+                    None,
+                )
+            except Exception:
+                pass
+            return
         w, h = self._compute_popup_size()
         target = _X11_POS.compute_target_near_pointer(w, h)
         if target is None:
@@ -286,9 +366,13 @@ class DoubaoAssistWindow(Adw.ApplicationWindow):
         _X11_POS.move_window(self, target[0], target[1], set_hints=True)
 
     def _on_realize_position(self, _win: Gtk.Window) -> None:
-        self.position_near_cursor()
+        if not _HAS_GNOME_CURSOR_EXT:
+            self.position_near_cursor()
 
     def _on_map_position(self, _win: Gtk.Window) -> None:
+        if _HAS_GNOME_CURSOR_EXT:
+            self.position_near_cursor()
+            return
         if self._pending_pos is None:
             self.position_near_cursor()
         else:

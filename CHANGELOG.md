@@ -2,6 +2,20 @@
 
 All notable changes to `fcitx5-doubao` will be documented in this file.
 
+## [1.1.0] - 2026-12-30
+
+### Added
+- **Prebuilt Distribution Packaging**:
+  - Added `scripts/build_deb.sh` to build clean Ubuntu 24.04 `.deb` packages (`fcitx5-doubao_<ver>_ubuntu24.04_amd64.deb`) with full runtime dependencies and zero proprietary ByteDance binaries.
+  - Published universal prebuilt `doubao-wine-bridge.exe` in GitHub Releases and upgraded `scripts/install.sh` (`--no-extract`, `--bridge-exe`, automatic prebuilt download fallback) so source builds no longer require `mingw-w64`.
+  - Added Arch Linux / AUR recipe in `packaging/arch/PKGBUILD`.
+- **First-Run Guided Core Setup Wizard (`fcitx5-doubao-ui --setup`)**:
+  - Backend now enters a clean `setup_required` standby mode on fresh `.deb`/AUR installations until the official Doubao Windows core is provisioned.
+  - Added GTK4 / libadwaita Setup Wizard supporting one-click download from ByteDance's official API (`shurufa.doubao.com/api/v1/app/download_url?platform=windows`) with live progress bar, or local `.exe` import.
+- **Dual-Track Independent Updates & Lossless Core Rollback**:
+  - Added `compat.json` compatibility matrix and a pure-Python PE32/PE32+ export table ABI verifier (`doubaoime-rpc-new.dll` & `DoubaoIme.Settings.NativeRuntime.dll`).
+  - Split "关于与更新" into two independent tracks: Adapter Layer updates (GitHub Releases `.deb` / prebuilt bridge / Git) that never touch user data or `wineprefix`, and Official Doubao Core version management with multi-version retention and 1-click rollback (`core_info`, `core_check`, `core_install`, `core_install_status`, `core_switch`).
+
 ## [1.0.0] - 2026-12-30
 
 ### Added

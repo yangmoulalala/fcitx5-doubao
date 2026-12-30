@@ -252,6 +252,8 @@ class DoubaoBackendSupervisor:
 
         self._clients: set[asyncio.StreamWriter] = set()
         self._shutdown = asyncio.Event()
+        self._core_wakeup = asyncio.Event()
+        self.setup_required = False
 
         # Cached state
         self.is_chinese = True
@@ -275,15 +277,10 @@ class DoubaoBackendSupervisor:
         self._wine_version_dir = self._detect_version_dir()
 
     def _detect_version_dir(self) -> pathlib.Path:
-        versions_root = self.wineprefix / "drive_c" / "Program Files" / "DoubaoIME" / "versions"
-        if versions_root.is_dir():
-            cands = sorted(
-                [p for p in versions_root.iterdir() if p.is_dir() and (p / "ImeService.exe").is_file()],
-                reverse=True,
-            )
-            if cands:
-                return cands[0]
-        return versions_root / "v1.2.2.15"
+        resolved = self.updater.resolve_active_version_dir()
+        if resolved is not None:
+            return resolved
+        return self.wineprefix / "drive_c" / "Program Files" / "DoubaoIME" / "versions" / "v1.2.2.15"
 
     def _wine_env(self) -> dict[str, str]:
         env = os.environ.copy()
@@ -559,6 +556,26 @@ class DoubaoBackendSupervisor:
     async def _supervisor_loop(self) -> None:
         backoff = 1.0
         while not self._shutdown.is_set():
+            resolved = self.updater.resolve_active_version_dir()
+            if resolved is None:
+                self.setup_required = True
+                self._bridge_ready.clear()
+                self._core_wakeup.clear()
+                LOG.info("Doubao Windows core not yet provisioned in %s; waiting for Setup Wizard.", self.wineprefix)
+                wake_task = asyncio.create_task(self._core_wakeup.wait())
+                shut_task = asyncio.create_task(self._shutdown.wait())
+                done, pending = await asyncio.wait(
+                    {wake_task, shut_task}, return_when=asyncio.FIRST_COMPLETED
+                )
+                for t in pending:
+                    t.cancel()
+                if self._shutdown.is_set():
+                    break
+                self.setup_required = False
+                backoff = 1.0
+                continue
+
+            self.setup_required = False
             try:
                 await self._start_wine_stack_once()
                 backoff = 1.0
@@ -747,7 +764,8 @@ class DoubaoBackendSupervisor:
             "ok": True,
             "backend_ready": ready,
             "ime_ready": ready,
-            "backend_state": "ready" if ready else "starting",
+            "setup_required": self.setup_required,
+            "backend_state": "ready" if ready else ("setup_required" if self.setup_required else "starting"),
             "logged_in": logged_in,
             "username": username,
             "user_id": user_id,
@@ -1223,6 +1241,37 @@ class DoubaoBackendSupervisor:
                 asyncio.create_task(self._schedule_self_restart())
             return {"v": PROTOCOL_VERSION, "id": req_id, "op": "update_apply_result", **res}
 
+        if op == "core_info":
+            res = await asyncio.to_thread(self.updater.get_core_info)
+            return {"v": PROTOCOL_VERSION, "id": req_id, "op": "core_info_result", **res}
+
+        if op == "core_check":
+            res = await self.updater.check_official_core()
+            return {"v": PROTOCOL_VERSION, "id": req_id, "op": "core_check_result", **res}
+
+        if op == "core_install":
+            source = str(body.get("source") or "official")
+            inst_path = str(body.get("installer_path") or "")
+
+            def _on_core_ready() -> None:
+                if self.loop is not None:
+                    self.loop.call_soon_threadsafe(self._trigger_core_reload)
+
+            res = self.updater.start_core_install(
+                source=source, installer_path=inst_path, on_ready=_on_core_ready
+            )
+            return {"v": PROTOCOL_VERSION, "id": req_id, "op": "core_install_result", **res}
+
+        if op == "core_install_status":
+            return {"v": PROTOCOL_VERSION, "id": req_id, "op": "core_install_status_result", "ok": True, "job": self.updater.get_core_job_status()}
+
+        if op == "core_switch":
+            ver = str(body.get("version") or "")
+            res = await asyncio.to_thread(self.updater.switch_core_version, ver)
+            if res.get("ok"):
+                self._trigger_core_reload()
+            return {"v": PROTOCOL_VERSION, "id": req_id, "op": "core_switch_result", **res}
+
         if op == "manual_sync":
             br = await self.call_bridge(
                 "settings_rpc", {"method": "manualSync.start", "payload": {}}, timeout=10.0
@@ -1361,11 +1410,18 @@ class DoubaoBackendSupervisor:
 
     async def _restart_wine_stack(self) -> None:
         LOG.info("Restarting Wine stack on request...")
+        self.setup_required = False
+        self._core_wakeup.set()
         if self.bridge_proc is not None and self.bridge_proc.returncode is None:
             try:
                 self.bridge_proc.terminate()
             except ProcessLookupError:
                 pass
+
+    def _trigger_core_reload(self) -> None:
+        self.setup_required = False
+        self._core_wakeup.set()
+        asyncio.create_task(self._restart_wine_stack())
 
     async def _schedule_self_restart(self) -> None:
         await asyncio.sleep(1.0)
@@ -1520,9 +1576,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
     default_prefix = os.environ.get("FCITX5_DOUBAO_WINEPREFIX") or str(data / "wineprefix")
     default_bridge = os.environ.get("FCITX5_DOUBAO_BRIDGE_EXE")
     if not default_bridge:
-        installed_bridge = data / "bin" / "doubao-wine-bridge.exe"
-        dev_bridge = root / "build" / "doubao-wine-bridge.exe"
-        default_bridge = str(installed_bridge if installed_bridge.is_file() else dev_bridge)
+        for cand in (
+            data / "bin" / "doubao-wine-bridge.exe",
+            pathlib.Path("/usr/share/fcitx5-doubao/bin/doubao-wine-bridge.exe"),
+            root / "build" / "doubao-wine-bridge.exe",
+        ):
+            if cand.is_file():
+                default_bridge = str(cand)
+                break
+        if not default_bridge:
+            default_bridge = str(data / "bin" / "doubao-wine-bridge.exe")
 
     default_ui = os.environ.get("FCITX5_DOUBAO_UI_BIN") or ""
 

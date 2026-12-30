@@ -71,7 +71,8 @@ rm -f \
     "${USER_BIN_DIR}/fcitx5-doubao-ui"
 rm -rf \
     "${USER_FCITX_THEMES_DIR}/doubao-light" \
-    "${USER_FCITX_THEMES_DIR}/doubao-dark"
+    "${USER_FCITX_THEMES_DIR}/doubao-dark" \
+    "${HOME}/.local/share/gnome-shell/extensions/doubao-cursor-anchor@fcitx5-doubao.local"
 
 if [[ "${PURGE}" -eq 1 ]]; then
     echo "[uninstall] Purging ${DATA_DIR} ..."
