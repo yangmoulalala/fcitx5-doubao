@@ -309,7 +309,7 @@ class DoubaoBackendSupervisor:
 
     def _ensure_prefix_config(self) -> None:
         """Ensure config.json suppresses Windows floating statusbar and registry is populated."""
-        user = os.environ.get("USER") or "yang"
+        user = os.environ.get("USER") or pathlib.Path.home().name
         users_dir = self.wineprefix / "drive_c" / "users"
         local_appdata = users_dir / user / "AppData" / "Local" / "DoubaoIme"
         local_appdata.mkdir(parents=True, exist_ok=True)

@@ -28,7 +28,7 @@ from typing import Any
 
 LOG = logging.getLogger("doubao-updater")
 
-DEFAULT_GITHUB_REPO = "fcitx5-doubao/fcitx5-doubao"
+DEFAULT_GITHUB_REPO = "yangmoulalala/fcitx5-doubao"
 
 
 def _parse_semver(ver: str) -> tuple[int, ...]:

@@ -223,7 +223,7 @@ Response (`sync_result` or `ack`):
 ### 7.3 `get_status` -> `status_result`
 ```json
 {"v":1,"id":23,"op":"get_status"}
-{"v":1,"id":23,"op":"status_result","ok":true,"logged_in":true,"username":"yang","user_id":"u_12345","sync_state":"synced","backend_state":"ready","is_chinese":true,"is_fullshape":false,"is_traditional":false,"is_ch_punct":true,"voice_active":false}
+{"v":1,"id":23,"op":"status_result","ok":true,"logged_in":true,"username":"alice","user_id":"u_12345","sync_state":"synced","backend_state":"ready","is_chinese":true,"is_fullshape":false,"is_traditional":false,"is_ch_punct":true,"voice_active":false}
 ```
 
 ---

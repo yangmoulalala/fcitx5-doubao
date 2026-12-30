@@ -395,7 +395,7 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
         self._voice_input_mode = "realtime"
         self._shortcut_labels: dict[str, Gtk.Label] = {}
         self._shortcut_bindings: dict[str, str] = {}
-        self._latest_release_url = "https://github.com/fcitx5-doubao/fcitx5-doubao/releases"
+        self._latest_release_url = "https://github.com/yangmoulalala/fcitx5-doubao/releases"
 
         # Live mic meter state
         self._mic_meter_running = False
@@ -2658,7 +2658,7 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
             return
         cur_ver = str(res.get("current_version") or "1.0.0")
         core_ver = str(res.get("doubao_core_version") or "1.2.2.15")
-        repo = str(res.get("github_repo") or "fcitx5-doubao/fcitx5-doubao")
+        repo = str(res.get("github_repo") or "yangmoulalala/fcitx5-doubao")
         commit = str(res.get("git_commit") or "")
         branch = str(res.get("git_branch") or "")
         git_suffix = f" · {branch}@{commit}" if commit else ""
