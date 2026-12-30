@@ -1,0 +1,14 @@
+[Unit]
+Description=fcitx5-doubao Right Alt Push-to-Talk Voice Listener (evdev)
+PartOf=graphical-session.target
+After=graphical-session.target pipewire.service fcitx5-doubao-backend.service
+Wants=fcitx5-doubao-backend.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/fcitx5-doubao-voice --hold-ms 150
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

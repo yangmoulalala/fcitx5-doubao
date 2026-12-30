@@ -1,0 +1,17 @@
+[Addon]
+Name=Doubao Input Method
+Name[zh_CN]=豆包输入法
+Comment=Fcitx5 Linux frontend for Doubao IME with native voice input
+Comment[zh_CN]=豆包输入法 Linux Fcitx5 前端（支持原生语音输入）
+Category=InputMethod
+Version=@PROJECT_VERSION@
+Type=SharedLibrary
+Library=@DOUBAO_ADDON_LIBRARY@
+OnDemand=False
+Configurable=False
+
+[Addon/Dependencies]
+0=core:5.1.7
+
+[Addon/OptionalDependencies]
+0=clipboard

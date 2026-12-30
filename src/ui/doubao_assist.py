@@ -1,0 +1,470 @@
+#!/usr/bin/env python3
+"""
+Compact Floating Quick-Assist Popup for fcitx5-doubao (libadwaita 1.5 + GTK4).
+
+Accessible directly from the Fcitx5 tray menu (`📋 剪贴板历史`, `⚡ 常用短语`,
+`✨ AI 文字整理`) or desktop launcher:
+  - 3 segmented tabs via Adw.ViewSwitcher (`剪贴板` / `常用短语` / `AI 整理`)
+  - Instant search, one-click direct cursor commit (`commit_text` + clipboard fallback)
+  - Esc dismisses cleanly
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import logging
+import os
+import pathlib
+import subprocess
+import sys
+import threading
+from typing import Any, Callable
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+
+try:
+    from .backend_client import BackendClient, default_backend_sock_path
+    from .doubao_style import (
+        apply_doubao_css,
+        copy_to_clipboard,
+        create_logo_widget,
+    )
+except ImportError:
+    from backend_client import BackendClient, default_backend_sock_path
+    from doubao_style import (
+        apply_doubao_css,
+        copy_to_clipboard,
+        create_logo_widget,
+    )
+
+LOG = logging.getLogger("doubao-assist")
+
+
+def _run_bg(fn: Callable[[], Any], on_done: Callable[[Any], None]) -> None:
+    def _worker() -> None:
+        try:
+            res = fn()
+        except Exception as exc:
+            res = {"ok": False, "error": "exception", "message": str(exc)}
+        GLib.idle_add(on_done, res)
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def _fmt_time(ts: int) -> str:
+    if not ts:
+        return ""
+    try:
+        dt = datetime.datetime.fromtimestamp(ts)
+        return dt.strftime("%H:%M") if dt.date() == datetime.datetime.now().date() else dt.strftime("%m-%d %H:%M")
+    except (OSError, ValueError):
+        return ""
+
+
+class DoubaoAssistWindow(Adw.ApplicationWindow):
+    def __init__(self, app: Adw.Application, backend: BackendClient, initial_tab: str = "clipboard") -> None:
+        super().__init__(application=app, title="豆包快捷助手")
+        self.backend = backend
+        self.set_default_size(540, 600)
+        self.set_size_request(460, 480)
+        apply_doubao_css(self.get_display())
+
+        # Esc to dismiss cleanly
+        esc_ctrl = Gtk.EventControllerKey()
+        esc_ctrl.connect("key-pressed", self._on_key_pressed)
+        self.add_controller(esc_ctrl)
+
+        self.toast_overlay = Adw.ToastOverlay()
+        tv = Adw.ToolbarView()
+
+        hb = Adw.HeaderBar()
+        hb.pack_start(create_logo_widget(24, framed=False))
+
+        self.view_stack = Adw.ViewStack()
+        switcher = Adw.ViewSwitcher()
+        switcher.set_stack(self.view_stack)
+        switcher.set_policy(Adw.ViewSwitcherPolicy.WIDE)
+        hb.set_title_widget(switcher)
+
+        btn_settings = Gtk.Button.new_from_icon_name("emblem-system-symbolic")
+        btn_settings.set_tooltip_text("打开完整设置中心")
+        btn_settings.connect("clicked", self._open_full_settings)
+        hb.pack_end(btn_settings)
+        tv.add_top_bar(hb)
+
+        p_clip = self.view_stack.add_titled_with_icon(
+            self._build_clipboard_tab(), "clipboard", "剪贴板", "edit-paste-symbolic"
+        )
+        p_phr = self.view_stack.add_titled_with_icon(
+            self._build_phrases_tab(), "phrases", "短语", "format-text-rich-symbolic"
+        )
+        p_ai = self.view_stack.add_titled_with_icon(
+            self._build_ai_tab(), "ai", "AI 整理", "starred-symbolic"
+        )
+        _ = (p_clip, p_phr, p_ai)
+
+        self.view_stack.connect("notify::visible-child-name", self._on_tab_changed)
+
+        tv.set_content(self.view_stack)
+        self.toast_overlay.set_child(tv)
+        self.set_content(self.toast_overlay)
+
+        self.select_tab(initial_tab)
+
+    def select_tab(self, tab: str) -> None:
+        if tab not in ("clipboard", "phrases", "ai"):
+            tab = "clipboard"
+        self.view_stack.set_visible_child_name(tab)
+        if tab == "clipboard":
+            self._reload_clipboard()
+            self.ent_clip.grab_focus()
+        elif tab == "phrases":
+            self._reload_phrases()
+            self.ent_phrase.grab_focus()
+
+    def _on_tab_changed(self, stack: Adw.ViewStack, _pspec: Any) -> None:
+        name = stack.get_visible_child_name()
+        if name == "clipboard":
+            self._reload_clipboard()
+        elif name == "phrases":
+            self._reload_phrases()
+
+    def _on_key_pressed(self, _ctrl: Gtk.EventControllerKey, keyval: int, _kc: int, _state: Gdk.ModifierType) -> bool:
+        if keyval == Gdk.KEY_Escape:
+            self.close()
+            return True
+        return False
+
+    def toast(self, msg: str) -> None:
+        t = Adw.Toast.new(msg)
+        t.set_timeout(2)
+        self.toast_overlay.add_toast(t)
+
+    @staticmethod
+    def _clear_box(box: Gtk.Box) -> None:
+        c = box.get_first_child()
+        while c is not None:
+            n = c.get_next_sibling()
+            box.remove(c)
+            c = n
+
+    # ---- Tab 1: Clipboard ----
+
+    def _build_clipboard_tab(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(12)
+        box.set_margin_bottom(12)
+        box.set_margin_start(14)
+        box.set_margin_end(14)
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.ent_clip = Gtk.SearchEntry()
+        self.ent_clip.set_placeholder_text("搜索剪贴板（点击条目直接复制并上屏，Esc 退出）")
+        self.ent_clip.set_hexpand(True)
+        self.ent_clip.connect("search-changed", lambda *_: self._reload_clipboard())
+        top.append(self.ent_clip)
+
+        b_clr = Gtk.Button.new_from_icon_name("edit-clear-all-symbolic")
+        b_clr.set_tooltip_text("清空未置顶记录")
+        b_clr.connect("clicked", lambda *_: _run_bg(lambda: self.backend.clipboard_action("clear"), lambda _r: self._reload_clipboard() or False))
+        top.append(b_clr)
+        box.append(top)
+
+        self.clip_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sw.set_vexpand(True)
+        sw.set_child(self.clip_box)
+        box.append(sw)
+        return box
+
+    def _reload_clipboard(self) -> None:
+        q = self.ent_clip.get_text().strip()
+        _run_bg(lambda: self.backend.clipboard_list(q, limit=60), lambda r: self._render_clipboard(r) or False)
+
+    def _render_clipboard(self, res: dict[str, Any]) -> None:
+        self._clear_box(self.clip_box)
+        items = res.get("items") if isinstance(res.get("items"), list) else []
+        if not items:
+            self.clip_box.append(Adw.StatusPage(icon_name="edit-paste-symbolic", title="暂无剪贴板历史"))
+            return
+        for item in items:
+            raw_txt = str(item.get("text") or "")
+            card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            card.add_css_class("doubao-item-card")
+
+            btn_pick = Gtk.Button()
+            btn_pick.add_css_class("flat")
+            btn_pick.set_hexpand(True)
+            v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+            meta = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            if item.get("pinned"):
+                p = Gtk.Label(label="★")
+                p.add_css_class("doubao-badge-amber")
+                meta.append(p)
+            tm = Gtk.Label(label=_fmt_time(int(item.get("ts", 0))))
+            tm.add_css_class("doubao-caption")
+            meta.append(tm)
+            v.append(meta)
+
+            preview = raw_txt if len(raw_txt) <= 130 else raw_txt[:130] + "…"
+            lbl = Gtk.Label(label=preview, xalign=0.0)
+            lbl.set_wrap(True)
+            lbl.set_lines(3)
+            lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            v.append(lbl)
+            btn_pick.set_child(v)
+            btn_pick.connect("clicked", lambda _b, t=raw_txt: self._insert_and_close(t))
+            card.append(btn_pick)
+
+            b_pin = Gtk.Button.new_from_icon_name("starred-symbolic" if item.get("pinned") else "non-starred-symbolic")
+            b_pin.add_css_class("flat")
+            b_pin.set_valign(Gtk.Align.CENTER)
+            b_pin.connect(
+                "clicked",
+                lambda _b, cid=str(item["id"]): _run_bg(
+                    lambda: self.backend.clipboard_action("pin", item_id=cid),
+                    lambda _r: self._reload_clipboard() or False,
+                ),
+            )
+            card.append(b_pin)
+            self.clip_box.append(card)
+
+    # ---- Tab 2: Common Phrases ----
+
+    def _build_phrases_tab(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(12)
+        box.set_margin_bottom(12)
+        box.set_margin_start(14)
+        box.set_margin_end(14)
+
+        self.ent_phrase = Gtk.SearchEntry()
+        self.ent_phrase.set_placeholder_text("搜索简码或常用短语（点击直接上屏）")
+        self.ent_phrase.connect("search-changed", lambda *_: self._reload_phrases())
+        box.append(self.ent_phrase)
+
+        self.phrase_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sw.set_vexpand(True)
+        sw.set_child(self.phrase_box)
+        box.append(sw)
+        return box
+
+    def _reload_phrases(self) -> None:
+        q = self.ent_phrase.get_text().strip()
+        _run_bg(lambda: self.backend.phrases_list(q), lambda r: self._render_phrases(r) or False)
+
+    def _render_phrases(self, res: dict[str, Any]) -> None:
+        self._clear_box(self.phrase_box)
+        items = res.get("items") if isinstance(res.get("items"), list) else []
+        if not items:
+            self.phrase_box.append(Adw.StatusPage(icon_name="format-text-rich-symbolic", title="暂无匹配的常用短语"))
+            return
+        for item in items:
+            raw_txt = str(item.get("text") or "")
+            btn = Gtk.Button()
+            btn.add_css_class("flat")
+            btn.add_css_class("doubao-item-card")
+            v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            meta = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            if item.get("code"):
+                cb = Gtk.Label(label=str(item["code"]))
+                cb.add_css_class("doubao-badge-blue")
+                meta.append(cb)
+            if item.get("category"):
+                cat = Gtk.Label(label=str(item["category"]))
+                cat.add_css_class("doubao-badge-muted")
+                meta.append(cat)
+            v.append(meta)
+            lbl = Gtk.Label(label=raw_txt, xalign=0.0)
+            lbl.set_wrap(True)
+            lbl.set_lines(3)
+            lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            v.append(lbl)
+            btn.set_child(v)
+            btn.connect("clicked", lambda _b, t=raw_txt: self._insert_and_close(t))
+            self.phrase_box.append(btn)
+
+    # ---- Tab 3: AI Smart Organize ----
+
+    def _build_ai_tab(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(12)
+        box.set_margin_bottom(12)
+        box.set_margin_start(14)
+        box.set_margin_end(14)
+
+        in_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        in_frame.add_css_class("doubao-editor-frame")
+        sw1 = Gtk.ScrolledWindow()
+        sw1.set_min_content_height(130)
+        self.tv_in = Gtk.TextView()
+        self.tv_in.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        sw1.set_child(self.tv_in)
+        in_frame.append(sw1)
+        box.append(in_frame)
+
+        mid = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.btn_go = Gtk.Button(label="✨ 豆包 AI 智能整理")
+        self.btn_go.add_css_class("doubao-accent-pill")
+        self.btn_go.connect("clicked", self._run_ai)
+
+        b_paste = Gtk.Button(label="粘贴剪贴板")
+        b_paste.add_css_class("pill")
+        b_paste.connect("clicked", self._paste_latest_clip)
+
+        self.spinner = Gtk.Spinner()
+        mid.append(self.btn_go)
+        mid.append(b_paste)
+        mid.append(self.spinner)
+        box.append(mid)
+
+        out_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        out_frame.add_css_class("doubao-ai-output-frame")
+        out_frame.set_vexpand(True)
+        sw2 = Gtk.ScrolledWindow()
+        sw2.set_min_content_height(140)
+        sw2.set_vexpand(True)
+        self.tv_out = Gtk.TextView()
+        self.tv_out.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        sw2.set_child(self.tv_out)
+        out_frame.append(sw2)
+        box.append(out_frame)
+
+        bot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.lbl_meta = Gtk.Label(label="", xalign=0.0)
+        self.lbl_meta.add_css_class("doubao-caption")
+        self.lbl_meta.set_hexpand(True)
+
+        b_ins = Gtk.Button(label="直接上屏")
+        b_ins.add_css_class("suggested-action")
+        b_ins.add_css_class("pill")
+        b_ins.connect("clicked", self._commit_ai_out)
+
+        b_cp = Gtk.Button(label="复制")
+        b_cp.add_css_class("pill")
+        b_cp.connect("clicked", self._copy_ai_out)
+
+        bot.append(self.lbl_meta)
+        bot.append(b_cp)
+        bot.append(b_ins)
+        box.append(bot)
+        return box
+
+    def _paste_latest_clip(self, _btn: Gtk.Button) -> None:
+        def _do() -> dict[str, Any]:
+            r = self.backend.clipboard_list("", limit=1)
+            items = r.get("items") or []
+            return {"text": str(items[0].get("text", "")) if items else ""}
+
+        _run_bg(
+            _do,
+            lambda r: (self.tv_in.get_buffer().set_text(r["text"]) if r.get("text") else self.toast("剪贴板为空"))
+            and False,
+        )
+
+    def _run_ai(self, _btn: Gtk.Button) -> None:
+        buf = self.tv_in.get_buffer()
+        txt = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True).strip()
+        if not txt:
+            self.toast("请先输入或粘贴需要整理的文本")
+            return
+        self.btn_go.set_sensitive(False)
+        self.spinner.start()
+        self.lbl_meta.set_label("豆包 AI 整理中...")
+
+        def _done(res: dict[str, Any]) -> bool:
+            self.btn_go.set_sensitive(True)
+            self.spinner.stop()
+            if res.get("ok"):
+                self.tv_out.get_buffer().set_text(str(res.get("result") or txt))
+                self.lbl_meta.set_label(f"✓ 耗时 {res.get('elapsed_ms', 0)} ms")
+            else:
+                self.lbl_meta.set_label(f"失败：{res.get('message', '')}")
+            return False
+
+        _run_bg(lambda: self.backend.smart_organize(txt), _done)
+
+    def _commit_ai_out(self, _btn: Gtk.Button) -> None:
+        buf = self.tv_out.get_buffer()
+        txt = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True).strip()
+        if txt:
+            self._insert_and_close(txt)
+
+    def _copy_ai_out(self, _btn: Gtk.Button) -> None:
+        buf = self.tv_out.get_buffer()
+        txt = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True).strip()
+        if txt:
+            copy_to_clipboard(txt, self)
+            self.toast("已复制整理结果")
+
+    def _insert_and_close(self, text: str) -> None:
+        copy_to_clipboard(text, self)
+        self.backend.commit_text(text)
+        self.close()
+
+    def _open_full_settings(self, _btn: Gtk.Button) -> None:
+        cur = self.view_stack.get_visible_child_name() or "account"
+        settings_py = pathlib.Path(__file__).resolve().parent / "doubao_settings.py"
+        try:
+            subprocess.Popen(
+                [sys.executable, str(settings_py), "--page", cur, "--backend-sock", self.backend.socket_path],
+                start_new_session=True,
+            )
+            self.close()
+        except OSError as exc:
+            self.toast(f"打开设置失败：{exc}")
+
+
+class DoubaoAssistApp(Adw.Application):
+    def __init__(self, backend_sock: str | None = None, single_instance: bool = True, tab: str = "clipboard") -> None:
+        use_unique = single_instance and bool(os.environ.get("DBUS_SESSION_BUS_ADDRESS"))
+        flags = Gio.ApplicationFlags.FLAGS_NONE if use_unique else Gio.ApplicationFlags.NON_UNIQUE
+        super().__init__(application_id="org.fcitx.Fcitx5.DoubaoAssist", flags=flags)
+        self.backend = BackendClient(
+            socket_path=backend_sock or default_backend_sock_path(),
+            client_name="doubao-assist",
+        )
+        self.initial_tab = tab
+        self.win: DoubaoAssistWindow | None = None
+
+    def do_activate(self) -> None:
+        if self.win is None:
+            self.win = DoubaoAssistWindow(self, self.backend, initial_tab=self.initial_tab)
+            self.win.connect("destroy", lambda *_: setattr(self, "win", None))
+        else:
+            self.win.select_tab(self.initial_tab)
+        self.win.present()
+
+    def do_shutdown(self) -> None:
+        try:
+            self.backend.close()
+        finally:
+            Adw.Application.do_shutdown(self)
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    parser = argparse.ArgumentParser(description="Compact Quick-Assist popup for fcitx5-doubao")
+    parser.add_argument("--tab", default="clipboard", choices=["clipboard", "phrases", "ai"])
+    parser.add_argument("--backend-sock", default=None)
+    parser.add_argument("--no-single-instance", action="store_true")
+    args = parser.parse_args(argv)
+    app = DoubaoAssistApp(
+        backend_sock=args.backend_sock,
+        single_instance=not bool(args.no_single_instance),
+        tab=args.tab,
+    )
+    return app.run(None)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

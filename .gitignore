@@ -1,0 +1,39 @@
+# Build artifacts & compiled binaries
+build/
+dist/
+*.o
+*.a
+*.so
+*.so.*
+*.exe
+*.dll
+*.dylib
+
+# Proprietary unpacked Doubao installer, Wine probe prefix & logs (NEVER commit)
+work/
+*.log
+*.dpapi
+
+# Python caches & virtualenvs
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# User runtime state, cookies, credentials & backups
+webkit-profile/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+python_cookies.txt
+asr_params.json
+*.bak
+*.bak.*
+
+# IDE / OS junk
+.vscode/
+.idea/
+.DS_Store
+*~
+*.swp
