@@ -14,6 +14,7 @@ Provides:
 from __future__ import annotations
 
 import math
+import os
 import pathlib
 import shutil
 import subprocess
@@ -374,17 +375,12 @@ def create_logo_widget(size: int = 44, framed: bool = False) -> Gtk.Widget:
 
 
 def copy_to_clipboard(text: str, widget: Gtk.Widget | None = None) -> bool:
-    """Copy UTF-8 text to clipboard cleanly via GTK4 native clipboard or xclip/wl-copy."""
+    """Copy UTF-8 text to clipboard so it persists even after short-lived popups close."""
     if not text:
         return False
-    if widget is not None:
-        try:
-            widget.get_clipboard().set(text)
-            return True
-        except Exception:
-            pass
+    # Prefer xclip (persists after popup exit & mirrors seamlessly across XWayland/Wayland)
     xclip = shutil.which("xclip")
-    if xclip:
+    if xclip and os.environ.get("DISPLAY"):
         try:
             p = subprocess.Popen(
                 [xclip, "-selection", "clipboard"],
@@ -398,6 +394,12 @@ def copy_to_clipboard(text: str, widget: Gtk.Widget | None = None) -> bool:
                 p.stdin.close()
             return True
         except OSError:
+            pass
+    if widget is not None:
+        try:
+            widget.get_clipboard().set(text)
+            return True
+        except Exception:
             pass
     wl_copy = shutil.which("wl-copy")
     if wl_copy:

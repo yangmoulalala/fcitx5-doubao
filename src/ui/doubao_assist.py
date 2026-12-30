@@ -12,6 +12,7 @@ Accessible directly from the Fcitx5 tray menu (`📋 剪贴板历史`, `⚡ 常�
 from __future__ import annotations
 
 import argparse
+import ctypes
 import datetime
 import logging
 import os
@@ -19,7 +20,13 @@ import pathlib
 import subprocess
 import sys
 import threading
+import time
 from typing import Any, Callable
+
+# Use X11/XWayland backend when DISPLAY is available so the compact quick-assist
+# popup can open right next to the live mouse cursor even under GNOME Wayland.
+if os.environ.get("DISPLAY") and not os.environ.get("FCITX5_DOUBAO_KEEP_GDK_BACKEND"):
+    os.environ["GDK_BACKEND"] = "x11"
 
 import gi
 
@@ -27,6 +34,12 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+
+try:
+    gi.require_version("GdkX11", "4.0")
+    from gi.repository import GdkX11  # noqa: E402
+except Exception:
+    GdkX11 = None  # type: ignore[assignment]
 
 try:
     from .backend_client import BackendClient, default_backend_sock_path
@@ -44,6 +57,143 @@ except ImportError:
     )
 
 LOG = logging.getLogger("doubao-assist")
+
+POPUP_DEFAULT_W = 460
+POPUP_DEFAULT_H = 540
+
+
+class _X11Positioner:
+    """Minimal libX11 helper to place the popup near the live mouse pointer."""
+
+    _USPosition = 1 << 0
+    _PPosition = 1 << 2
+
+    class _XSizeHints(ctypes.Structure):
+        _fields_ = [
+            ("flags", ctypes.c_long),
+            ("x", ctypes.c_int),
+            ("y", ctypes.c_int),
+            ("width", ctypes.c_int),
+            ("height", ctypes.c_int),
+            ("min_width", ctypes.c_int),
+            ("min_height", ctypes.c_int),
+            ("max_width", ctypes.c_int),
+            ("max_height", ctypes.c_int),
+            ("width_inc", ctypes.c_int),
+            ("height_inc", ctypes.c_int),
+            ("min_aspect_x", ctypes.c_int),
+            ("min_aspect_y", ctypes.c_int),
+            ("max_aspect_x", ctypes.c_int),
+            ("max_aspect_y", ctypes.c_int),
+            ("base_width", ctypes.c_int),
+            ("base_height", ctypes.c_int),
+            ("win_gravity", ctypes.c_int),
+        ]
+
+    def __init__(self) -> None:
+        self._lib: ctypes.CDLL | None = None
+        if os.environ.get("DISPLAY"):
+            try:
+                lib = ctypes.CDLL("libX11.so.6")
+                lib.XOpenDisplay.restype = ctypes.c_void_p
+                lib.XOpenDisplay.argtypes = [ctypes.c_char_p]
+                lib.XCloseDisplay.argtypes = [ctypes.c_void_p]
+                lib.XDefaultRootWindow.restype = ctypes.c_ulong
+                lib.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+                lib.XDefaultScreen.restype = ctypes.c_int
+                lib.XDefaultScreen.argtypes = [ctypes.c_void_p]
+                lib.XDisplayWidth.restype = ctypes.c_int
+                lib.XDisplayWidth.argtypes = [ctypes.c_void_p, ctypes.c_int]
+                lib.XDisplayHeight.restype = ctypes.c_int
+                lib.XDisplayHeight.argtypes = [ctypes.c_void_p, ctypes.c_int]
+                lib.XMoveWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int]
+                lib.XFlush.argtypes = [ctypes.c_void_p]
+                lib.XSetWMNormalHints.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(self._XSizeHints)]
+                self._lib = lib
+            except OSError:
+                self._lib = None
+
+    def compute_target_near_pointer(self, win_w: int, win_h: int) -> tuple[int, int] | None:
+        if self._lib is None:
+            return None
+        disp_name = os.environ.get("DISPLAY", "").encode("utf-8")
+        dpy = self._lib.XOpenDisplay(disp_name if disp_name else None)
+        if not dpy:
+            return None
+        try:
+            root = self._lib.XDefaultRootWindow(dpy)
+            scr = self._lib.XDefaultScreen(dpy)
+            sw = self._lib.XDisplayWidth(dpy, scr)
+            sh = self._lib.XDisplayHeight(dpy, scr)
+
+            wr, wc = ctypes.c_ulong(), ctypes.c_ulong()
+            rx, ry, wx, wy = ctypes.c_int(), ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+            mask = ctypes.c_uint()
+            ok = self._lib.XQueryPointer(
+                ctypes.c_void_p(dpy),
+                ctypes.c_ulong(root),
+                ctypes.byref(wr),
+                ctypes.byref(wc),
+                ctypes.byref(rx),
+                ctypes.byref(ry),
+                ctypes.byref(wx),
+                ctypes.byref(wy),
+                ctypes.byref(mask),
+            )
+            if not ok:
+                return None
+
+            px, py = rx.value, ry.value
+            # Account for GTK4/libadwaita X11 CSD invisible drop-shadow margin (~50px)
+            csd_pad = 48
+            margin_left = 72  # Keep clear of left Dock if present
+            margin_right = 16
+            margin_top = 42   # Keep clear of GNOME top bar
+            margin_bottom = 24
+            offset = 14
+
+            # Place visible card near pointer; flip cleanly near right/bottom edges
+            vis_x = px + offset
+            if vis_x + win_w > sw - margin_right:
+                vis_x = px - win_w - offset
+            vis_x = max(margin_left, min(sw - win_w - margin_right, vis_x))
+
+            vis_y = py + offset
+            if vis_y + win_h > sh - margin_bottom:
+                vis_y = py - win_h - offset
+            vis_y = max(margin_top, min(sh - win_h - margin_bottom, vis_y))
+            return int(vis_x - csd_pad), int(vis_y - csd_pad)
+        finally:
+            self._lib.XCloseDisplay(dpy)
+
+    def move_window(self, win: Gtk.Window, tx: int, ty: int, set_hints: bool = False) -> bool:
+        if self._lib is None or GdkX11 is None:
+            return False
+        surf = win.get_surface()
+        if surf is None or not isinstance(surf, GdkX11.X11Surface):
+            return False
+        xid = int(surf.get_xid())
+        if not xid:
+            return False
+        disp_name = os.environ.get("DISPLAY", "").encode("utf-8")
+        dpy = self._lib.XOpenDisplay(disp_name if disp_name else None)
+        if not dpy:
+            return False
+        try:
+            if set_hints:
+                hints = self._XSizeHints()
+                hints.flags = self._USPosition | self._PPosition
+                hints.x = tx
+                hints.y = ty
+                self._lib.XSetWMNormalHints(dpy, xid, ctypes.byref(hints))
+            self._lib.XMoveWindow(dpy, xid, tx, ty)
+            self._lib.XFlush(dpy)
+            return True
+        finally:
+            self._lib.XCloseDisplay(dpy)
+
+
+_X11_POS = _X11Positioner()
 
 
 def _run_bg(fn: Callable[[], Any], on_done: Callable[[Any], None]) -> None:
@@ -71,9 +221,13 @@ class DoubaoAssistWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application, backend: BackendClient, initial_tab: str = "clipboard") -> None:
         super().__init__(application=app, title="豆包快捷助手")
         self.backend = backend
-        self.set_default_size(540, 600)
-        self.set_size_request(460, 480)
+        self._pending_pos: tuple[int, int] | None = None
+        self.set_default_size(POPUP_DEFAULT_W, POPUP_DEFAULT_H)
+        self.set_size_request(420, 440)
         apply_doubao_css(self.get_display())
+
+        self.connect("realize", self._on_realize_position)
+        self.connect("map", self._on_map_position)
 
         # Esc to dismiss cleanly
         esc_ctrl = Gtk.EventControllerKey()
@@ -116,6 +270,31 @@ class DoubaoAssistWindow(Adw.ApplicationWindow):
         self.set_content(self.toast_overlay)
 
         self.select_tab(initial_tab)
+
+    def _compute_popup_size(self) -> tuple[int, int]:
+        scale = max(1, int(self.get_scale_factor() or 1))
+        w = self.get_width() or POPUP_DEFAULT_W
+        h = self.get_height() or POPUP_DEFAULT_H
+        return w * scale, h * scale
+
+    def position_near_cursor(self) -> None:
+        w, h = self._compute_popup_size()
+        target = _X11_POS.compute_target_near_pointer(w, h)
+        if target is None:
+            return
+        self._pending_pos = target
+        _X11_POS.move_window(self, target[0], target[1], set_hints=True)
+
+    def _on_realize_position(self, _win: Gtk.Window) -> None:
+        self.position_near_cursor()
+
+    def _on_map_position(self, _win: Gtk.Window) -> None:
+        if self._pending_pos is None:
+            self.position_near_cursor()
+        else:
+            tx, ty = self._pending_pos
+            _X11_POS.move_window(self, tx, ty, set_hints=False)
+            GLib.timeout_add(30, lambda: _X11_POS.move_window(self, tx, ty, set_hints=False) and False)
 
     def select_tab(self, tab: str) -> None:
         if tab not in ("clipboard", "phrases", "ai"):
@@ -408,8 +587,15 @@ class DoubaoAssistWindow(Adw.ApplicationWindow):
 
     def _insert_and_close(self, text: str) -> None:
         copy_to_clipboard(text, self)
-        self.backend.commit_text(text)
-        self.close()
+        self.set_visible(False)
+
+        def _commit_after_refocus() -> None:
+            # Give compositor a brief beat to return focus to the user's previous app
+            time.sleep(0.09)
+            self.backend.commit_text(text)
+            GLib.idle_add(self.close)
+
+        threading.Thread(target=_commit_after_refocus, daemon=True).start()
 
     def _open_full_settings(self, _btn: Gtk.Button) -> None:
         cur = self.view_stack.get_visible_child_name() or "account"
@@ -442,6 +628,7 @@ class DoubaoAssistApp(Adw.Application):
             self.win.connect("destroy", lambda *_: setattr(self, "win", None))
         else:
             self.win.select_tab(self.initial_tab)
+            self.win.position_near_cursor()
         self.win.present()
 
     def do_shutdown(self) -> None:
