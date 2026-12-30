@@ -1,6 +1,6 @@
 # fcitx5-doubao
 
-[![CI](https://github.com/fcitx5-doubao/fcitx5-doubao/actions/workflows/ci.yml/badge.svg)](https://github.com/fcitx5-doubao/fcitx5-doubao/actions/workflows/ci.yml)
+[![CI](https://github.com/yangmoulalala/fcitx5-doubao/actions/workflows/ci.yml/badge.svg)](https://github.com/yangmoulalala/fcitx5-doubao/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform: Ubuntu / Linux](https://img.shields.io/badge/Platform-Linux%20Wayland%20%2F%20X11-2E6CF6.svg)](#)
 
@@ -54,6 +54,29 @@
 
 ## 依赖与一键安装
 
+### 🤖 方式一：丢给 AI 自动安装（推荐，复制即用）
+
+把下面整段提示词直接复制发给你的 AI 编程助手（如 Antigravity / Claude Code / Cursor / Codex / Gemini CLI），即可全自动完成环境检测、依赖安装、编译部署、服务启动与打字/语音验收：
+
+```text
+请帮我在当前 Linux 电脑上完整安装并配置开源项目 https://github.com/yangmoulalala/fcitx5-doubao（豆包输入法 Linux 原生适配，Fcitx5 + Wine 无头核心 + 右 Alt 语音 + 官方登录），按以下步骤执行并逐项验证：
+
+1. 检查系统环境与必要依赖：
+   - 确认发行版、桌面环境（Wayland/X11）与是否已安装 fcitx5 (≥5.1)、fcitx5-frontend-all、cmake、ninja-build、g++、pkg-config、libfcitx5core-dev、libfcitx5utils-dev、libfcitx5config-dev、fcitx5-modules-dev、nlohmann-json3-dev、libudev-dev、gcc-mingw-w64-x86-64、wine、xvfb、python3-gi、gir1.2-gtk-4.0、gir1.2-adw-1、gir1.2-webkit-6.0；缺失的按当前发行版包管理器自动补齐。
+   - 检查当前用户是否有读取键盘 /dev/input/event* 的权限（用于全局右 Alt 语音快捷键），若不在 input 组请提示我执行 `sudo usermod -aG input $USER`（重新登录后生效）。
+2. 拉取代码：将 https://github.com/yangmoulalala/fcitx5-doubao.git 克隆到 ~/fcitx5-doubao（若已存在则 git pull 更新）。
+3. 查找官方 Windows 安装包：优先自动扫描 ~/Downloads/DoubaoIME_Installer_*.exe；如果没找到，请停下来告诉我从豆包输入法官网下载 Windows 安装包放到 ~/Downloads 目录后再继续。
+4. 编译、测试并零 root 部署：
+   - 在仓库根目录运行 `cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build --output-on-failure` 确保测试全部通过。
+   - 运行 `./scripts/install.sh --installer <找到的安装包路径> --skip-webview2 --enable` 完成无头 Wine 环境解包、Fcitx5 插件、豆包浅/深色主题、systemd --user 服务与 Fcitx5 配置启用（保留原有输入法配置备份）。
+5. 端到端实测验收：
+   - 确认 `fcitx5-doubao-backend.service`、`fcitx5-doubao-voice.service` 均为 active (running)，`backend.sock` 与 `addon.sock` 均在线。
+   - 验证拼音打字（如 nihao -> 你好）、V 模式（v12+34 -> 46）正常返回候选词；确认 GNOME 全局快捷键（Ctrl+Alt+V 剪贴板、Ctrl+Alt+P 常用短语、Ctrl+Alt+O AI 整理）已生效。
+   - 最后告诉我如何打开「豆包设置」（`~/.local/bin/fcitx5-doubao-ui --settings`）扫码登录账号以及如何使用长按/双击右 Alt 语音输入。
+```
+
+### 🛠 方式二：手动命令行安装
+
 ```bash
 # 1. 安装构建与运行依赖（Ubuntu 24.04）
 sudo apt update
@@ -64,7 +87,9 @@ sudo apt install -y \
   nlohmann-json3-dev libudev-dev gcc-mingw-w64-x86-64 \
   wine xvfb python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-webkit-6.0
 
-# 2. 编译、测试并零 root 安装（提供官方 Windows 安装包路径）
+# 2. 克隆仓库并零 root 编译安装（需提前下载官方 Windows 安装包）
+git clone https://github.com/yangmoulalala/fcitx5-doubao.git
+cd fcitx5-doubao
 ./scripts/install.sh --installer ~/Downloads/DoubaoIME_Installer_1.2.2.15_release.exe --skip-webview2 --enable
 
 # 3. 打开豆包设置（或从应用菜单打开「豆包设置」）
