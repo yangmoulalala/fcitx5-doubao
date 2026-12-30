@@ -1200,7 +1200,7 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
         top_grp = Adw.PreferencesGroup()
         self.sw_clip_enabled = Adw.SwitchRow(
             title="开启剪贴板历史记录",
-            subtitle="通过 Fcitx5 原生剪贴板模块静默记录（零弹窗、零 Dock 弹跳，权限 0600，最多 200 条）",
+            subtitle="自动记录系统剪贴板文本（本地私有存储，权限 0600，最多 200 条）",
         )
         self.sw_clip_enabled.connect("notify::active", self._on_clip_enabled_toggled)
         top_grp.add(self.sw_clip_enabled)
@@ -1604,6 +1604,7 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
             cfg = self.backend.settings_rpc("settings.get", {}, timeout=3.0) if ok else {}
             acc = self.backend.settings_rpc("account.getStatus", {}, timeout=3.0) if ok else {}
             mics = self.backend.settings_rpc("settings.getMicrophoneList", {}, timeout=3.0) if ok else {}
+            clip = self.backend.clipboard_list("", limit=1, timeout=3.0) if ok else {}
             addon = ping_unix_socket(default_addon_sock_path(), client_name="doubao-settings")
             return {
                 "status": st,
@@ -1611,6 +1612,7 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
                 "settings": cfg,
                 "account": acc,
                 "mics": mics,
+                "clip": clip,
                 "addon": addon,
             }
 
@@ -1785,9 +1787,12 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
                 for key, sw in self._hk_switches.items():
                     sw.set_active(bool(kb.get(key, False)))
 
-                # Clipboard
-                cb_snap = snap.get("clipboard") if isinstance(snap.get("clipboard"), dict) else {}
-                self.sw_clip_enabled.set_active(bool(cb_snap.get("historyEnabled", True)))
+                # Clipboard (authoritative state comes from local clipboard.json via clipboard_list)
+                clip_res = bundle.get("clip") if isinstance(bundle.get("clip"), dict) else {}
+                if clip_res.get("ok") and "enabled" in clip_res:
+                    self.sw_clip_enabled.set_active(bool(clip_res.get("enabled", True)))
+                else:
+                    self.sw_clip_enabled.set_active(True)
 
                 # Official update policy
                 upd_snap = snap.get("update") if isinstance(snap.get("update"), dict) else {}
@@ -2315,10 +2320,14 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
         if self._loading:
             return
         en = row.get_active()
-        self._patch_setting({"clipboard": {"historyEnabled": en}})
         _run_bg(
             lambda: self.backend.clipboard_action("set_enabled", enabled=en),
-            lambda _r: False,
+            lambda res: self.toast(
+                ("已开启剪贴板历史记录" if en else "已关闭剪贴板历史记录")
+                if res.get("ok")
+                else "保存剪贴板设置失败"
+            )
+            or False,
         )
 
     def _reload_clipboard(self) -> None:
@@ -2329,6 +2338,13 @@ class DoubaoSettingsWindow(Adw.ApplicationWindow):
         )
 
     def _render_clipboard(self, res: dict[str, Any]) -> None:
+        if res.get("ok") and "enabled" in res:
+            prev_loading = self._loading
+            self._loading = True
+            try:
+                self.sw_clip_enabled.set_active(bool(res.get("enabled", True)))
+            finally:
+                self._loading = prev_loading
         self._clear_box(self.clip_list_box)
         items = res.get("items") if isinstance(res.get("items"), list) else []
         if not items:

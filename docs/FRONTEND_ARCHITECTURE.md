@@ -1,6 +1,6 @@
-# fcitx5-doubao Linux Frontend Architecture (Ubuntu 24.04 / GNOME Wayland / Fcitx5 5.1.25)
+# fcitx5-doubao Linux Frontend Architecture (Ubuntu 24.04 / GNOME Wayland / Fcitx5 5.1+)
 
-All platform findings below were empirically verified on the target host (`Ubuntu 24.04.5 LTS`, kernel `7.0.0-56-generic`, `XDG_CURRENT_DESKTOP=ubuntu:GNOME`, `XDG_SESSION_TYPE=wayland`, `Fcitx5 5.1.25`, `PipeWire 1.0.5`).
+Architecture notes for the Linux frontend targeting `Ubuntu 24.04 LTS`, GNOME Wayland & X11, `Fcitx5 5.1+`, and `PipeWire`.
 
 ---
 
@@ -93,7 +93,7 @@ Direct `libwayland-client` global enumeration against `WAYLAND_DISPLAY=wayland-0
 - Present: `wl_compositor (v6)`, `wl_seat (v8)`, `wl_output (v4)`, `xdg_wm_base (v6)`, `gtk_shell1 (v5)`, `zwp_text_input_manager_v3 (v1)`, `xdg_activation_v1 (v1)`, `wp_fractional_scale_manager_v1 (v1)`, etc.
 - **Absent**: `zwlr_layer_shell_v1` (GNOME Mutter does not implement layer-shell), `zwp_input_method_v2` (not exposed to unprivileged clients).
 - Host GNOME Shell extensions enabled: `kimpanel@kde.org`, `ubuntu-appindicators@ubuntu.com`.
-- Active Fcitx5 InputContexts (verified via `fcitx5-diagnose` / `DebugInfo`): all Wayland/XWayland clients (Chrome, Antigravity, Terminator, Nautilus, QQ, Wine) connect with `Preedit | FormattedPreedit` (`cap: 0x12 / 0x52 / 0x100052`) and do **not** set `ClientSideInputPanel`, so Fcitx5 renders `InputPanel` via `kimpanel@kde.org`.
+- Active Fcitx5 InputContexts across Wayland/XWayland clients (browsers, terminals, editors, file managers) connect with `Preedit | FormattedPreedit` and render `InputPanel` via `kimpanel@kde.org` or `classicui`.
 
 ### 3.2 UI Strategy Comparison
 
@@ -110,11 +110,8 @@ Direct `libwayland-client` global enumeration against `WAYLAND_DISPLAY=wayland-0
 ## 4. Right Alt `evdev` Listener & PipeWire Audio Verification
 
 ### 4.1 Input Devices (`/dev/input/event*`)
-- Current user is in the `input` group (`gid=995`), allowing read-only access to `/dev/input/event*` without root.
-- Host scan empirically discovered **two** devices advertising `EV_KEY` + `KEY_RIGHTALT` (code `100`):
-  - `/dev/input/event3`: `AT Translated Set 2 keyboard` (`phys='isa0060/serio0/input0'`)
-  - `/dev/input/event6`: `Logitech G304` (`phys='usb-0000:00:14.0-3/input2:1'`, programmable macro keyboard interface)
-- `doubao-voice-daemon` therefore:
+- Users in the `input` group have read-only access to `/dev/input/event*` without root privileges.
+- `doubao-voice-daemon` dynamically discovers all keyboard devices advertising `EV_KEY` + `KEY_RIGHTALT` (code `100`):
   1. Opens **all** devices advertising `EV_KEY` + `KEY_RIGHTALT` in read-only non-blocking mode (never uses `EVIOCGRAB`, so normal desktop input is untouched).
   2. Watches `libudev` netlink `input` events in the same `epoll` loop for automatic USB/Bluetooth keyboard hotplug and unplug cleanup.
   3. Uses a configurable hold threshold (`--hold-ms 120`, default `120 ms`) plus chord cancellation: if any non-`KEY_RIGHTALT` key is pressed before the hold timer fires (e.g., `RightAlt + key` AltGr combo), voice capture is suppressed.

@@ -120,6 +120,37 @@ bool shouldForwardKeyToBackend(const fcitx::KeyEvent &event,
     return false;
 }
 
+template <typename WordT>
+void applyCandidateComment(WordT &word, std::string comment) {
+    if (comment.empty()) {
+        return;
+    }
+    if constexpr (requires(WordT &w, fcitx::Text t) {
+                      w.setComment(std::move(t));
+                  }) {
+        word.setComment(fcitx::Text(std::move(comment)));
+    } else {
+        (void)word;
+    }
+}
+
+template <typename InstT>
+void showInstanceNotice(InstT *inst, fcitx::InputContext *ic,
+                        const std::string &message) {
+    if (!inst || !ic) {
+        return;
+    }
+    if constexpr (requires(InstT *i, fcitx::InputContext *ctx,
+                           const std::string &m) {
+                      i->showCustomInputMethodInformation(ctx, m);
+                  }) {
+        inst->showCustomInputMethodInformation(ic, message);
+    } else {
+        (void)message;
+        inst->showInputMethodInformation(ic);
+    }
+}
+
 } // namespace
 
 DoubaoCandidateWord::DoubaoCandidateWord(DoubaoEngine *engine,
@@ -127,9 +158,7 @@ DoubaoCandidateWord::DoubaoCandidateWord(DoubaoEngine *engine,
                                          std::string comment)
     : fcitx::CandidateWord(fcitx::Text(std::move(text))), engine_(engine),
       index_(candidateIndex) {
-    if (!comment.empty()) {
-        setComment(fcitx::Text(std::move(comment)));
-    }
+    applyCandidateComment(*this, std::move(comment));
 }
 
 void DoubaoCandidateWord::select(fcitx::InputContext *inputContext) const {
@@ -592,7 +621,7 @@ void DoubaoEngine::showNotice(fcitx::InputContext *ic,
         ic = resolveTargetInputContext();
     }
     if (ic) {
-        instance_->showCustomInputMethodInformation(ic, message);
+        showInstanceNotice(instance_, ic, message);
     }
 }
 
@@ -1309,4 +1338,8 @@ bool DoubaoEngine::hexToUuid(const std::string &hex, fcitx::ICUUID &out) {
 
 } // namespace doubao
 
+#ifdef FCITX_ADDON_FACTORY_V2_BACKWARDS
 FCITX_ADDON_FACTORY_V2_BACKWARDS(doubao, doubao::DoubaoEngineFactory)
+#else
+FCITX_ADDON_FACTORY(doubao::DoubaoEngineFactory)
+#endif
